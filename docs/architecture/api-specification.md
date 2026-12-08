@@ -1,0 +1,286 @@
+# RunWeave — API Specification
+
+## 1. Overview
+
+All APIs follow RESTful conventions under `/api/v1`.
+- **Content-Type**: `application/json`
+- **Authentication**: Bearer JWT Access Token in `Authorization: Bearer <token>` (except public auth endpoints and `/actuator/health`).
+- **Error Format**: Standardized **RFC 7807 Problem Details** (`application/problem+json`).
+
+---
+
+## 2. Authentication & Authorization Model
+
+Every endpoint enforces both **role-based access control (RBAC)** and **resource ownership checks** inside the backend service layer.
+
+| Role | Permissions |
+| :--- | :--- |
+| `USER` | Register/login/logout; create, list, view, and cancel **only their own** jobs (`job.createdBy == currentUser.id`); create, list, view, pause, resume, and delete **only their own** recurring schedules; view executions and logs **only for their own jobs**; view **user-scoped** dashboard summary metrics. |
+| `ADMIN` | All `USER` permissions across **all users' resources**, plus global worker fleet inspection (`/api/v1/workers`), system-wide metrics (`/api/v1/admin/dashboard/summary`), Dead-Letter Queue inspection and replay (`/api/v1/dlq/**`), and failed outbox event recovery (`/api/v1/admin/outbox/**`). |
+
+> **Ownership & Sensitive Field Protection**:
+> - Service-layer methods verify `resource.createdBy.equals(currentUser.id) || currentUser.role == Role.ADMIN`, returning `403 Forbidden` on unauthorized access.
+> - Internal execution ownership fields (`leaseToken`, `leaseEpoch`, `leaseOwner`, `leaseExpiresAt`, `activeExecutionId`) are **never** exposed in `USER` responses. `leaseToken` is **never** exposed in any REST API response (including `ADMIN`).
+
+---
+
+## 3. Endpoints Summary
+
+| Category | Method | Endpoint | Required Role | Scope / Ownership | Description |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Auth** | `POST` | `/api/v1/auth/register` | Public | N/A | Register a new `USER` account. |
+| **Auth** | `POST` | `/api/v1/auth/login` | Public | N/A | Authenticate and receive JWT + refresh token. |
+| **Auth** | `POST` | `/api/v1/auth/refresh` | Public | N/A | Rotate refresh token and issue new access token. |
+| **Auth** | `POST` | `/api/v1/auth/logout` | Authenticated | Self | Revoke current refresh token. |
+| **Auth** | `GET` | `/api/v1/auth/me` | Authenticated | Self | Get current user profile. |
+| **Jobs** | `POST` | `/api/v1/jobs` | `USER`, `ADMIN` | Self | Create an immediate or delayed job (supports `Idempotency-Key` + payload fingerprint). |
+| **Jobs** | `GET` | `/api/v1/jobs` | `USER`, `ADMIN` | `USER`: own jobs; `ADMIN`: all (optional `userId` filter) | List jobs with filtering & pagination. |
+| **Jobs** | `GET` | `/api/v1/jobs/{jobId}` | `USER`, `ADMIN` | Owner or `ADMIN` | Get sanitized job details. |
+| **Jobs** | `POST` | `/api/v1/jobs/{jobId}/cancel` | `USER`, `ADMIN` | Owner or `ADMIN` | Cancel a `PENDING`, `QUEUED`, or `RETRY_SCHEDULED` job. |
+| **Schedules** | `POST` | `/api/v1/schedules` | `USER`, `ADMIN` | Self | Create a recurring cron schedule (`job_schedules`). |
+| **Schedules** | `GET` | `/api/v1/schedules` | `USER`, `ADMIN` | `USER`: own schedules; `ADMIN`: all | List recurring schedules. |
+| **Schedules** | `GET` | `/api/v1/schedules/{scheduleId}` | `USER`, `ADMIN` | Owner or `ADMIN` | Get recurring schedule details. |
+| **Schedules** | `POST` | `/api/v1/schedules/{scheduleId}/pause` | `USER`, `ADMIN` | Owner or `ADMIN` | Pause a recurring schedule (`is_active = false`). |
+| **Schedules** | `POST` | `/api/v1/schedules/{scheduleId}/resume` | `USER`, `ADMIN` | Owner or `ADMIN` | Resume a schedule and recompute `next_run_at`. |
+| **Schedules** | `DELETE` | `/api/v1/schedules/{scheduleId}` | `USER`, `ADMIN` | Owner or `ADMIN` | Deactivate/delete a recurring schedule (existing spawned jobs remain for audit). |
+| **Executions** | `GET` | `/api/v1/jobs/{jobId}/executions` | `USER`, `ADMIN` | Parent job owner or `ADMIN` | List immutable execution attempts for a job. |
+| **Logs** | `GET` | `/api/v1/executions/{executionId}/logs` | `USER`, `ADMIN` | Parent job owner or `ADMIN` | Cursor-paginated redacted logs for an execution. |
+| **Dashboard** | `GET` | `/api/v1/dashboard/summary` | `USER`, `ADMIN` | Scoped to `currentUser.id` | User-specific job status counts and active schedule count. |
+| **Admin** | `GET` | `/api/v1/admin/dashboard/summary` | `ADMIN` | Global | System-wide queue depths, job counts, outbox lag, and worker fleet capacity. |
+| **Admin** | `GET` | `/api/v1/admin/jobs/{jobId}` | `ADMIN` | Global | Full diagnostic job view (includes `activeExecutionId`, `leaseOwner`, `leaseEpoch`, `leaseExpiresAt`; omits `leaseToken`). |
+| **Admin** | `GET` | `/api/v1/workers` | `ADMIN` | Global | List all registered workers and live heartbeat health. |
+| **Admin** | `GET` | `/api/v1/dlq` | `ADMIN` | Global | List DLQ entries (filterable by `unresolvedOnly=true`). |
+| **Admin** | `POST` | `/api/v1/dlq/{dlqId}/retry` | `ADMIN` | Global | Transactionally mark DLQ resolved, reset job, and enqueue via outbox. |
+| **Admin** | `GET` | `/api/v1/admin/outbox` | `ADMIN` | Global | List `FAILED` or `PENDING` outbox events for operational inspection. |
+| **Admin** | `POST` | `/api/v1/admin/outbox/{eventId}/retry` | `ADMIN` | Global | Reset a permanently `FAILED` outbox event to `PENDING` for re-dispatch. |
+
+---
+
+## 4. Detailed Endpoint Contracts
+
+### 4.1 Auth Endpoints
+
+#### `POST /api/v1/auth/register`
+**Request:**
+```json
+{
+  "email": "engineer@runweave.io",
+  "password": "StrongPassword123!",
+  "fullName": "Alex Rivera"
+}
+```
+**Response (`201 Created`):**
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "email": "engineer@runweave.io",
+  "fullName": "Alex Rivera",
+  "role": "USER",
+  "createdAt": "2026-12-08T05:45:00Z"
+}
+```
+
+#### `POST /api/v1/auth/login`
+**Response (`200 OK`):**
+```json
+{
+  "accessToken": "eyJhbGciOiJIUzI1NiIs...",
+  "refreshToken": "rw_rt_9f8a7b6c5d4e...",
+  "tokenType": "Bearer",
+  "expiresInSeconds": 900,
+  "user": {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "email": "engineer@runweave.io",
+    "fullName": "Alex Rivera",
+    "role": "USER"
+  }
+}
+```
+
+---
+
+### 4.2 Job Management Endpoints
+
+#### `POST /api/v1/jobs`
+Creates an `IMMEDIATE` or `DELAYED` job and writes an `outbox_events` record in the same PostgreSQL transaction.
+- **API Idempotency & Request Fingerprinting**:
+  - Clients may pass `Idempotency-Key: <unique-client-key>` (max 128 chars).
+  - The server computes a canonical **SHA-256 `idempotency_request_hash`** over `{name, jobType, priority, scheduleType, scheduledAt, maxRetries, initialBackoffMs, backoffMultiplier, timeoutMs, payload}`.
+  - If `(created_by, idempotency_key)` already exists:
+    - **Same hash**: Returns `200 OK` with the existing job.
+    - **Different hash**: Returns `409 Conflict` (`idempotency-conflict`) to prevent silent parameter corruption.
+- **SSRF Validation**: `HTTP_WEBHOOK` URLs are validated against IPv4/IPv6 restricted ranges at submission time and re-validated with DNS pinning at execution time.
+
+**Request:**
+```json
+{
+  "name": "Send Billing Webhook",
+  "jobType": "HTTP_WEBHOOK",
+  "priority": "HIGH",
+  "scheduleType": "IMMEDIATE",
+  "scheduledAt": null,
+  "maxRetries": 3,
+  "initialBackoffMs": 5000,
+  "backoffMultiplier": 2.0,
+  "timeoutMs": 30000,
+  "payload": {
+    "url": "https://api.example.com/webhooks/billing",
+    "method": "POST",
+    "body": {
+      "invoiceId": "inv_9921"
+    }
+  }
+}
+```
+**Response (`201 Created`):**
+```json
+{
+  "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "scheduleId": null,
+  "name": "Send Billing Webhook",
+  "jobType": "HTTP_WEBHOOK",
+  "priority": "HIGH",
+  "status": "QUEUED",
+  "scheduleType": "IMMEDIATE",
+  "maxRetries": 3,
+  "retryCount": 0,
+  "timeoutMs": 30000,
+  "idempotencyKey": "billing-inv-9921",
+  "createdAt": "2026-12-08T05:50:00Z",
+  "updatedAt": "2026-12-08T05:50:00Z"
+}
+```
+
+#### `POST /api/v1/jobs/{jobId}/cancel`
+Cancels a job if `status IN ('PENDING', 'QUEUED', 'RETRY_SCHEDULED')`. Returns `409 Conflict` if `RUNNING`, `COMPLETED`, `DEAD_LETTER`, or `CANCELLED`.
+
+---
+
+### 4.3 Recurring Schedule Endpoints
+
+#### `POST /api/v1/schedules`
+**Request:**
+```json
+{
+  "name": "Nightly Invoice Sync",
+  "jobType": "DATA_SYNC",
+  "priority": "NORMAL",
+  "cronExpression": "0 0 2 * * *",
+  "timezone": "America/New_York",
+  "misfirePolicy": "FIRE_ONCE",
+  "maxRetries": 3,
+  "initialBackoffMs": 5000,
+  "backoffMultiplier": 2.0,
+  "timeoutMs": 120000,
+  "payload": {
+    "source": "stripe",
+    "batchSize": 500
+  }
+}
+```
+**Response (`201 Created`):**
+```json
+{
+  "id": "b2c3d4e5-f6a7-8901-bcde-f12345678901",
+  "name": "Nightly Invoice Sync",
+  "jobType": "DATA_SYNC",
+  "priority": "NORMAL",
+  "cronExpression": "0 0 2 * * *",
+  "timezone": "America/New_York",
+  "misfirePolicy": "FIRE_ONCE",
+  "isActive": true,
+  "lastRunAt": null,
+  "nextRunAt": "2026-12-09T07:00:00Z",
+  "createdAt": "2026-12-08T05:55:00Z"
+}
+```
+
+---
+
+### 4.4 Executions, Logs, DLQ & Monitoring
+
+#### `GET /api/v1/jobs/{jobId}/executions`
+Owner or `ADMIN` only. (`leaseToken` is never included.)
+```json
+[
+  {
+    "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "jobId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+    "workerId": "worker-node-1-8f2a",
+    "attemptNumber": 1,
+    "status": "FAILED",
+    "startedAt": "2026-12-08T05:50:01Z",
+    "finishedAt": "2026-12-08T05:50:06Z",
+    "durationMs": 5012,
+    "errorMessage": "HTTP 503 Service Unavailable from target endpoint"
+  }
+]
+```
+
+#### `GET /api/v1/executions/{executionId}/logs?afterId=0&limit=100`
+Owner of parent job or `ADMIN` only. Logs are redacted before persistence.
+
+#### `GET /api/v1/dlq?unresolvedOnly=true&page=0&size=20` (`ADMIN` Only)
+Lists DLQ entries. When `unresolvedOnly=false`, includes historical reprocessed entries (`reprocessedAt != null`).
+
+#### `POST /api/v1/dlq/{dlqId}/retry` (`ADMIN` Only)
+Transactionally marks the DLQ entry `reprocessed_at = NOW()`, resets `jobs.status = 'QUEUED'`, `retry_count = 0`, clears lease fields, and inserts a `JOB_REPLAY_ENQUEUE` event into `outbox_events`. Returns `409 Conflict` if already reprocessed.
+
+**Response (`200 OK`):**
+```json
+{
+  "dlqId": "d4e5f6a7-b8c9-0123-4567-89abcdef0123",
+  "jobId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "status": "QUEUED",
+  "reprocessedAt": "2026-12-08T06:00:00Z"
+}
+```
+
+#### `GET /api/v1/dashboard/summary` (`USER` & `ADMIN` — User-Scoped)
+Returns metrics strictly for `currentUser.id`:
+```json
+{
+  "userJobCountsByStatus": {
+    "PENDING": 2,
+    "QUEUED": 4,
+    "RUNNING": 1,
+    "RETRY_SCHEDULED": 0,
+    "COMPLETED": 48,
+    "DEAD_LETTER": 1,
+    "CANCELLED": 3
+  },
+  "activeSchedules": 2
+}
+```
+
+#### `GET /api/v1/admin/dashboard/summary` (`ADMIN` Only — System-Wide)
+Returns global queue depths from Redis, cluster-wide job counts, failed outbox count, and worker fleet utilization.
+
+#### `GET /api/v1/workers` (`ADMIN` Only)
+Returns all registered workers, their `status`, `maxConcurrency`, `activeJobs`, and `lastHeartbeatAt`.
+
+#### `POST /api/v1/admin/outbox/{eventId}/retry` (`ADMIN` Only)
+Resets a permanently `FAILED` outbox event to `status = 'PENDING', retry_count = 0, next_attempt_at = NOW()`.
+
+---
+
+## 5. Standard Error Responses (RFC 7807)
+
+```json
+{
+  "type": "https://runweave.io/errors/idempotency-conflict",
+  "title": "Idempotency Key Conflict",
+  "status": 409,
+  "detail": "Idempotency-Key was previously used with a different request payload",
+  "instance": "/api/v1/jobs",
+  "timestamp": "2026-12-08T05:52:00Z"
+}
+```
+
+| HTTP Status | Scenario |
+| :--- | :--- |
+| `400 Bad Request` | Bean validation failure, invalid cron/timezone, SSRF-blocked webhook URL. |
+| `401 Unauthorized` | Missing, expired, or invalid JWT access token. |
+| `403 Forbidden` | Non-admin accessing `/api/v1/workers`, `/api/v1/dlq`, `/api/v1/admin/**`, or accessing another user's job/schedule/logs. |
+| `404 Not Found` | Resource does not exist. |
+| `409 Conflict` | Invalid state transition, `Idempotency-Key` payload mismatch, or retrying an already reprocessed DLQ entry. |
