@@ -41,10 +41,20 @@ public record RunWeaveProperties(
             @Positive long reaperIntervalMs,
             @Positive long reconcileIntervalMs,
             @Positive long leaderTtlMs,
-            @Positive long outboxPollIntervalMs
+            @Positive long outboxPollIntervalMs,
+            @Min(1) int outboxBatchSize,
+            @Min(1) int outboxClaimLockSeconds
     ) {
         public long effectiveOutboxPollIntervalMs() {
             return outboxPollIntervalMs > 0 ? outboxPollIntervalMs : 250L;
+        }
+
+        public int effectiveOutboxBatchSize() {
+            return outboxBatchSize > 0 ? outboxBatchSize : 10;
+        }
+
+        public int effectiveOutboxClaimLockSeconds() {
+            return outboxClaimLockSeconds > 0 ? outboxClaimLockSeconds : 120;
         }
     }
 
