@@ -42,12 +42,12 @@ public final class LogRedactor {
     );
 
     private static final Pattern DOUBLE_QUOTED_SECRET_PATTERN = Pattern.compile(
-            "((?:\"|')?\\b(?:" + SECRET_KEYS_GROUP + ")(?:\"|')?\\s*[:=]\\s*\")[^\"]*(\")",
+            "((?:\"|')?\\b(?:" + SECRET_KEYS_GROUP + ")(?:\"|')?\\s*[:=]\\s*\")(?:\\\\.|[^\"\\\\])*(\")",
             Pattern.CASE_INSENSITIVE
     );
 
     private static final Pattern SINGLE_QUOTED_SECRET_PATTERN = Pattern.compile(
-            "((?:\"|')?\\b(?:" + SECRET_KEYS_GROUP + ")(?:\"|')?\\s*[:=]\\s*')[^']*(')",
+            "((?:\"|')?\\b(?:" + SECRET_KEYS_GROUP + ")(?:\"|')?\\s*[:=]\\s*')(?:\\\\.|[^'\\\\])*(')",
             Pattern.CASE_INSENSITIVE
     );
 

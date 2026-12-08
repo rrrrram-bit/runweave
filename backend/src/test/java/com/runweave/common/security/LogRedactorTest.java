@@ -17,8 +17,8 @@ class LogRedactorTest {
         String raw = "Calling https://api.example.com/hook?token=secret123&mode=fast "
                 + "with Authorization: Bearer abc123 "
                 + "and Authorization: Basic dXNlcjpwYXNz "
-                + "and \"password\": \"my secret value\" "
-                + "and 'password': 'my secret value' "
+                + "and \"password\": \"my\\\"secret value\" "
+                + "and 'password': 'my\\'secret value' "
                 + "and api_key=my-secret. "
                 + "Basic validation failed";
 
@@ -27,7 +27,7 @@ class LogRedactorTest {
         assertThat(redacted).doesNotContain("secret123");
         assertThat(redacted).doesNotContain("abc123");
         assertThat(redacted).doesNotContain("dXNlcjpwYXNz");
-        assertThat(redacted).doesNotContain("my secret value");
+        assertThat(redacted).doesNotContain("secret value");
         assertThat(redacted).doesNotContain("my-secret");
         assertThat(redacted).contains("mode=fast");
         assertThat(redacted).contains("Authorization: Bearer [REDACTED]");
