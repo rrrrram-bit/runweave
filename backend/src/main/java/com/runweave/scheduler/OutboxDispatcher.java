@@ -1,0 +1,206 @@
+package com.runweave.scheduler;
+
+import com.runweave.common.config.RunWeaveProperties;
+import com.runweave.common.domain.JobPriority;
+import com.runweave.common.security.LogRedactor;
+import com.runweave.job.RedisQueueService;
+import com.runweave.outbox.OutboxEvent;
+import com.runweave.outbox.OutboxEventRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Profile;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import java.net.InetAddress;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+@Component
+@Profile({"scheduler", "all"})
+public class OutboxDispatcher {
+
+    private static final Logger log = LoggerFactory.getLogger(OutboxDispatcher.class);
+    private static final long BASE_RETRY_BACKOFF_MS = 1_000L;
+
+    private final OutboxEventRepository outboxEventRepository;
+    private final RedisQueueService redisQueueService;
+    private final RunWeaveProperties properties;
+    private final String dispatcherId;
+
+    @Autowired
+    public OutboxDispatcher(OutboxEventRepository outboxEventRepository,
+                            RedisQueueService redisQueueService,
+                            RunWeaveProperties properties) {
+        this(outboxEventRepository, redisQueueService, properties, generateDispatcherId());
+    }
+
+    OutboxDispatcher(OutboxEventRepository outboxEventRepository,
+                     RedisQueueService redisQueueService,
+                     RunWeaveProperties properties,
+                     String dispatcherId) {
+        this.outboxEventRepository = outboxEventRepository;
+        this.redisQueueService = redisQueueService;
+        this.properties = properties;
+        this.dispatcherId = dispatcherId;
+    }
+
+    public String getDispatcherId() {
+        return dispatcherId;
+    }
+
+    /**
+     * Two-phase outbox dispatch:
+     * TX1 (claimBatch) commits before Redis I/O, each event claim is renewed before publish,
+     * and TX2 (markPublished / markFailedAttempt) finalizes.
+     */
+    @Scheduled(fixedDelayString = "${runweave.scheduler.outbox-poll-interval-ms:250}")
+    public void dispatchPendingEvents() {
+        int lockSeconds = properties.scheduler().effectiveOutboxClaimLockSeconds();
+        int batchSize = properties.scheduler().effectiveOutboxBatchSize();
+        List<OutboxEvent> claimed = outboxEventRepository.claimBatch(dispatcherId, lockSeconds, batchSize);
+        if (claimed.isEmpty()) {
+            return;
+        }
+
+        for (OutboxEvent event : claimed) {
+            processClaimedEvent(event);
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${runweave.scheduler.reaper-interval-ms:15000}")
+    public void recoverExpiredProcessingClaims() {
+        int recovered = outboxEventRepository.recoverExpiredProcessing();
+        if (recovered > 0) {
+            log.warn("Recovered {} expired PROCESSING outbox event(s)", recovered);
+        }
+    }
+
+    void processClaimedEvent(OutboxEvent event) {
+        int lockSeconds = properties.scheduler().effectiveOutboxClaimLockSeconds();
+        int renewed = outboxEventRepository.renewClaim(
+                event.getId(), dispatcherId, event.getClaimToken(), lockSeconds);
+        if (renewed == 0) {
+            log.warn("Outbox event {} claim renewal failed (expired or reassigned); skipping publish (dispatcher={})",
+                    event.getId(), dispatcherId);
+            return;
+        }
+
+        try {
+            publishToRedis(event);
+            int updated = outboxEventRepository.markPublished(event.getId(), dispatcherId, event.getClaimToken());
+            if (updated == 0) {
+                log.warn("Outbox event {} finalization skipped; claim token expired or reassigned (dispatcher={})",
+                        event.getId(), dispatcherId);
+            } else {
+                log.debug("Published outbox event {} (type={}, aggregateId={})",
+                        event.getId(), event.getEventType(), event.getAggregateId());
+            }
+        } catch (Exception ex) {
+            long backoffMs = computeBackoffMs(event.getRetryCount());
+            String errorSummary = sanitizeError(ex);
+            int updated = outboxEventRepository.markFailedAttempt(
+                    event.getId(), dispatcherId, event.getClaimToken(), backoffMs, errorSummary);
+
+            if (updated == 0) {
+                log.warn("Outbox event {} failure update skipped; claim token no longer active (dispatcher={})",
+                        event.getId(), dispatcherId);
+            } else if (event.getRetryCount() + 1 >= event.getMaxRetries()) {
+                log.error("Outbox event {} permanently FAILED after {} attempts (type={}): {}",
+                        event.getId(), event.getMaxRetries(), event.getEventType(), errorSummary);
+            } else {
+                log.warn("Outbox event {} publish failed (attempt {}/{}), retry in {} ms: {}",
+                        event.getId(), event.getRetryCount() + 1, event.getMaxRetries(), backoffMs, errorSummary);
+            }
+        }
+    }
+
+    private void publishToRedis(OutboxEvent event) {
+        Map<String, Object> payload = event.getPayload();
+        if (payload == null) {
+            throw new IllegalArgumentException("Outbox event payload must not be null");
+        }
+
+        String eventType = event.getEventType();
+        if (eventType == null || eventType.isBlank()) {
+            throw new IllegalArgumentException("Outbox eventType must not be blank");
+        }
+
+        UUID jobId = parseUuid(payload.get("jobId"), "jobId");
+
+        switch (eventType) {
+            case "JOB_ENQUEUE_READY", "JOB_REPLAY_ENQUEUE" -> {
+                JobPriority priority = parsePriority(payload.get("priority"));
+                redisQueueService.atomicEnqueueReady(jobId, priority);
+            }
+            case "JOB_ENQUEUE_DELAYED" -> {
+                long nextRunAtEpochMs = parseEpochMs(payload.get("nextRunAtEpochMs"));
+                redisQueueService.addDelayed(jobId, nextRunAtEpochMs);
+            }
+            default -> throw new IllegalArgumentException("Unsupported outbox event type: " + eventType);
+        }
+    }
+
+    long computeBackoffMs(int retryCount) {
+        long shift = Math.min(Math.max(retryCount, 0), 20);
+        long exponential = BASE_RETRY_BACKOFF_MS * (1L << shift);
+        long maxDelay = properties.retry() != null && properties.retry().maxDelayMs() > 0
+                ? properties.retry().maxDelayMs()
+                : 300_000L;
+        return Math.min(maxDelay, exponential);
+    }
+
+    private static UUID parseUuid(Object value, String fieldName) {
+        if (value == null) {
+            throw new IllegalArgumentException("Missing required field: " + fieldName);
+        }
+        try {
+            return UUID.fromString(value.toString().trim());
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("Invalid UUID for field: " + fieldName);
+        }
+    }
+
+    private static JobPriority parsePriority(Object value) {
+        if (value == null) {
+            throw new IllegalArgumentException("Missing required field: priority");
+        }
+        try {
+            return JobPriority.valueOf(value.toString().trim());
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("Invalid priority value");
+        }
+    }
+
+    private static long parseEpochMs(Object value) {
+        if (value instanceof Number num) {
+            return num.longValue();
+        }
+        if (value != null) {
+            try {
+                return Long.parseLong(value.toString().trim());
+            } catch (NumberFormatException ignored) {
+                // handled below
+            }
+        }
+        throw new IllegalArgumentException("Missing or invalid nextRunAtEpochMs");
+    }
+
+    private static String sanitizeError(Exception ex) {
+        String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+        String redacted = LogRedactor.redact(msg);
+        return redacted.length() > 500 ? redacted.substring(0, 500) : redacted;
+    }
+
+    private static String generateDispatcherId() {
+        String host = "node";
+        try {
+            host = InetAddress.getLocalHost().getHostName();
+        } catch (Exception ignored) {
+            // fallback to default host label
+        }
+        return host + "-outbox-" + UUID.randomUUID();
+    }
+}

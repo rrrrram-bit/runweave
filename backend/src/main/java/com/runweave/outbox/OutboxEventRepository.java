@@ -44,6 +44,22 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> 
     @Modifying
     @Query(value = """
             UPDATE outbox_events
+            SET locked_until = clock_timestamp() + (:lockSeconds * INTERVAL '1 second')
+            WHERE id = :id
+              AND status = 'PROCESSING'
+              AND locked_by = :dispatcherId
+              AND claim_token = :claimToken
+              AND locked_until > clock_timestamp()
+            """, nativeQuery = true)
+    int renewClaim(@Param("id") UUID id,
+                   @Param("dispatcherId") String dispatcherId,
+                   @Param("claimToken") UUID claimToken,
+                   @Param("lockSeconds") int lockSeconds);
+
+    @Transactional
+    @Modifying
+    @Query(value = """
+            UPDATE outbox_events
             SET status = 'PUBLISHED',
                 published_at = clock_timestamp(),
                 claim_token = NULL,

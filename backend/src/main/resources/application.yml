@@ -50,6 +50,8 @@ runweave:
     reconcile-interval-ms: 30000
     leader-ttl-ms: 15000
     outbox-poll-interval-ms: 250
+    outbox-batch-size: 10
+    outbox-claim-lock-seconds: 120
   retry:
     max-delay-ms: 300000
   rate-limit:
