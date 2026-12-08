@@ -113,6 +113,15 @@ public class RedisQueueService {
         redisTemplate.opsForZSet().remove(RedisKeys.LEASES, jobId + ":" + executionId);
     }
 
+    public List<String> findExpiredLeases(long nowEpochMs, int limit) {
+        var results = redisTemplate.opsForZSet()
+                .rangeByScore(RedisKeys.LEASES, Double.NEGATIVE_INFINITY, nowEpochMs, 0, limit);
+        if (results == null || results.isEmpty()) {
+            return List.of();
+        }
+        return List.copyOf(results);
+    }
+
     public Map<String, Long> getQueueDepths() {
         Map<String, Long> depths = new LinkedHashMap<>();
         for (JobPriority p : JobPriority.values()) {

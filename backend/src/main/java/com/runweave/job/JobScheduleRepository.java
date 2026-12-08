@@ -4,6 +4,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
 import java.util.List;
@@ -19,8 +20,9 @@ public interface JobScheduleRepository extends JpaRepository<JobSchedule, UUID> 
             SELECT * FROM job_schedules
             WHERE is_active = TRUE AND next_run_at <= :now
             ORDER BY next_run_at ASC
+            LIMIT :batchSize
             FOR UPDATE SKIP LOCKED
-            LIMIT 50
             """, nativeQuery = true)
-    List<JobSchedule> findDueSchedulesForUpdate(Instant now);
+    List<JobSchedule> findDueSchedulesForUpdate(@Param("now") Instant now,
+                                                @Param("batchSize") int batchSize);
 }
