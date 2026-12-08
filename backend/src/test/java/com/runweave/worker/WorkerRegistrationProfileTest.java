@@ -1,6 +1,7 @@
 package com.runweave.worker;
 
 import com.runweave.RunWeaveApplication;
+import com.runweave.worker.handler.JobHandlerRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -24,12 +25,16 @@ class WorkerRegistrationProfileTest {
         for (String profile : new String[]{"worker", "all"}) {
             try (ConfigurableApplicationContext ctx = startContext(profile)) {
                 assertThat(ctx.getBeansOfType(WorkerRegistrationService.class)).hasSize(1);
+                assertThat(ctx.getBeansOfType(JobHandlerRegistry.class)).hasSize(1);
+                assertThat(ctx.getBeansOfType(JobLogService.class)).hasSize(1);
             }
         }
 
         for (String profile : new String[]{"api", "scheduler"}) {
             try (ConfigurableApplicationContext ctx = startContext(profile)) {
                 assertThat(ctx.getBeansOfType(WorkerRegistrationService.class)).isEmpty();
+                assertThat(ctx.getBeansOfType(JobHandlerRegistry.class)).isEmpty();
+                assertThat(ctx.getBeansOfType(JobLogService.class)).isEmpty();
             }
         }
     }
