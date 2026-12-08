@@ -53,6 +53,7 @@ class OutboxDispatcherIntegrationTest {
         // Disable background auto-polling during deterministic test execution
         registry.add("runweave.scheduler.outbox-poll-interval-ms", () -> 600_000);
         registry.add("runweave.scheduler.reaper-interval-ms", () -> 600_000);
+        registry.add("runweave.scheduler.initial-delay-ms", () -> 600_000);
     }
 
     @Autowired

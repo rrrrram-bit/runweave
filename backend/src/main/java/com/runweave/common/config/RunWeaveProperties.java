@@ -43,7 +43,12 @@ public record RunWeaveProperties(
             @Positive long leaderTtlMs,
             @Positive long outboxPollIntervalMs,
             @Min(1) int outboxBatchSize,
-            @Min(1) int outboxClaimLockSeconds
+            @Min(1) int outboxClaimLockSeconds,
+            @Min(1) int promoteBatchSize,
+            @Min(1) int scheduleBatchSize,
+            @Min(1) int reconcileBatchSize,
+            @Min(1) int reconcileStaleSeconds,
+            @Min(1) int reaperBatchSize
     ) {
         public long effectiveOutboxPollIntervalMs() {
             return outboxPollIntervalMs > 0 ? outboxPollIntervalMs : 250L;
@@ -55,6 +60,26 @@ public record RunWeaveProperties(
 
         public int effectiveOutboxClaimLockSeconds() {
             return outboxClaimLockSeconds > 0 ? outboxClaimLockSeconds : 120;
+        }
+
+        public int effectivePromoteBatchSize() {
+            return promoteBatchSize > 0 ? promoteBatchSize : 50;
+        }
+
+        public int effectiveScheduleBatchSize() {
+            return scheduleBatchSize > 0 ? scheduleBatchSize : 50;
+        }
+
+        public int effectiveReconcileBatchSize() {
+            return reconcileBatchSize > 0 ? reconcileBatchSize : 100;
+        }
+
+        public int effectiveReconcileStaleSeconds() {
+            return reconcileStaleSeconds > 0 ? reconcileStaleSeconds : 60;
+        }
+
+        public int effectiveReaperBatchSize() {
+            return reaperBatchSize > 0 ? reaperBatchSize : 50;
         }
     }
 

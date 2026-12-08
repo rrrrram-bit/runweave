@@ -32,7 +32,7 @@ class RateLimiterServiceTest {
         properties = new RunWeaveProperties(
                 new RunWeaveProperties.JwtProperties("0123456789abcdef0123456789abcdef", 900, 604800),
                 new RunWeaveProperties.WorkerProperties(10, 250, 10000, 30, 15000, 60000),
-                new RunWeaveProperties.SchedulerProperties(1000, 15000, 30000, 15000, 250, 10, 120),
+                new RunWeaveProperties.SchedulerProperties(1000, 15000, 30000, 15000, 250, 10, 120, 50, 50, 100, 60, 50),
                 new RunWeaveProperties.RetryProperties(300000),
                 new RunWeaveProperties.RateLimitProperties(
                         false,

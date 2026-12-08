@@ -56,7 +56,8 @@ public class OutboxDispatcher {
      * TX1 (claimBatch) commits before Redis I/O, each event claim is renewed before publish,
      * and TX2 (markPublished / markFailedAttempt) finalizes.
      */
-    @Scheduled(fixedDelayString = "${runweave.scheduler.outbox-poll-interval-ms:250}")
+    @Scheduled(fixedDelayString = "${runweave.scheduler.outbox-poll-interval-ms:250}",
+               initialDelayString = "${runweave.scheduler.initial-delay-ms:0}")
     public void dispatchPendingEvents() {
         int lockSeconds = properties.scheduler().effectiveOutboxClaimLockSeconds();
         int batchSize = properties.scheduler().effectiveOutboxBatchSize();
@@ -70,7 +71,8 @@ public class OutboxDispatcher {
         }
     }
 
-    @Scheduled(fixedDelayString = "${runweave.scheduler.reaper-interval-ms:15000}")
+    @Scheduled(fixedDelayString = "${runweave.scheduler.reaper-interval-ms:15000}",
+               initialDelayString = "${runweave.scheduler.initial-delay-ms:0}")
     public void recoverExpiredProcessingClaims() {
         int recovered = outboxEventRepository.recoverExpiredProcessing();
         if (recovered > 0) {

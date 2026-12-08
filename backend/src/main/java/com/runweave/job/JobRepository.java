@@ -42,10 +42,10 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
             SELECT * FROM jobs
             WHERE status IN ('PENDING', 'RETRY_SCHEDULED') AND next_run_at <= clock_timestamp()
             ORDER BY next_run_at ASC
+            LIMIT :batchSize
             FOR UPDATE SKIP LOCKED
-            LIMIT 100
             """, nativeQuery = true)
-    List<Job> findDueDelayedOrRetryJobs();
+    List<Job> findDueDelayedOrRetryJobs(@Param("batchSize") int batchSize);
 
     @Query(value = """
             SELECT j.* FROM jobs j
@@ -57,17 +57,18 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
                   WHERE o.aggregate_id = j.id AND o.status IN ('PENDING', 'PROCESSING')
               )
             ORDER BY j.updated_at ASC
-            LIMIT 100
+            LIMIT :batchSize
             """, nativeQuery = true)
-    List<Job> findStaleQueuedJobsForReconciliation(@Param("staleCutoff") Instant staleCutoff);
+    List<Job> findStaleQueuedJobsForReconciliation(@Param("staleCutoff") Instant staleCutoff,
+                                                   @Param("batchSize") int batchSize);
 
     @Query(value = """
             SELECT id FROM jobs
             WHERE status = 'RUNNING' AND lease_expires_at <= clock_timestamp()
             ORDER BY lease_expires_at ASC
-            LIMIT 50
+            LIMIT :batchSize
             """, nativeQuery = true)
-    List<UUID> findExpiredRunningJobIds();
+    List<UUID> findExpiredRunningJobIds(@Param("batchSize") int batchSize);
 
     @Query(value = """
             SELECT * FROM jobs
