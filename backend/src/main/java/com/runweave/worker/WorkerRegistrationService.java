@@ -129,7 +129,7 @@ public class WorkerRegistrationService implements SmartLifecycle {
     }
 
     @Scheduled(fixedDelayString = "${runweave.worker.heartbeat-interval-ms:10000}",
-               initialDelayString = "${runweave.worker.heartbeat-interval-ms:10000}")
+               initialDelayString = "${runweave.worker.heartbeat-initial-delay-ms:${runweave.worker.heartbeat-interval-ms:10000}}")
     public void sendHeartbeat() {
         if (!registered.get()) {
             return;

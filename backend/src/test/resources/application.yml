@@ -6,6 +6,11 @@ spring:
   threads:
     virtual:
       enabled: true
+  task:
+    scheduling:
+      shutdown:
+        await-termination: true
+        await-termination-period: 5s
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/runweave}
     username: ${SPRING_DATASOURCE_USERNAME:runweave}
@@ -31,6 +36,8 @@ spring:
       host: ${SPRING_DATA_REDIS_HOST:localhost}
       port: ${SPRING_DATA_REDIS_PORT:6379}
       timeout: 3s
+      lettuce:
+        shutdown-timeout: 100ms
 
 runweave:
   jwt:
@@ -41,6 +48,7 @@ runweave:
     max-concurrency: ${RUNWEAVE_WORKER_MAX_CONCURRENCY:50}
     poll-interval-ms: 250
     heartbeat-interval-ms: 10000
+    heartbeat-initial-delay-ms: 600000
     heartbeat-ttl-seconds: 30
     lease-renewal-interval-ms: 15000
     lease-duration-ms: 60000
