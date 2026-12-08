@@ -1,0 +1,20 @@
+# Java / Maven
+backend/target/
+*.jar
+*.war
+*.class
+.mvn/timing.properties
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# IDE & OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+.env
