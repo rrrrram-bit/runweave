@@ -73,6 +73,18 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
     @Query(value = """
             SELECT * FROM jobs
             WHERE id = :jobId
+              AND status = 'QUEUED'
+              AND active_execution_id IS NULL
+            FOR UPDATE
+            """, nativeQuery = true)
+    Optional<Job> lockForClaim(@Param("jobId") UUID jobId);
+
+    @Query("SELECT j.leaseExpiresAt FROM Job j WHERE j.id = :jobId")
+    Optional<Instant> findLeaseExpiresAtById(@Param("jobId") UUID jobId);
+
+    @Query(value = """
+            SELECT * FROM jobs
+            WHERE id = :jobId
               AND active_execution_id = :executionId
               AND lease_epoch = :leaseEpoch
             FOR UPDATE
