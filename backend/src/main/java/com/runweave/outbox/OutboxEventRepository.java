@@ -1,0 +1,101 @@
+package com.runweave.outbox;
+
+import com.runweave.common.domain.OutboxStatus;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> {
+
+    Page<OutboxEvent> findByStatusOrderByCreatedAtDesc(OutboxStatus status, Pageable pageable);
+
+    long countByStatus(OutboxStatus status);
+
+    @Transactional
+    @Query(value = """
+            WITH claimed AS (
+                SELECT id FROM outbox_events
+                WHERE status = 'PENDING' AND next_attempt_at <= clock_timestamp()
+                ORDER BY created_at ASC
+                LIMIT :batchSize
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE outbox_events
+            SET status = 'PROCESSING',
+                claim_token = gen_random_uuid(),
+                locked_by = :dispatcherId,
+                locked_until = clock_timestamp() + (:lockSeconds * INTERVAL '1 second')
+            WHERE id IN (SELECT id FROM claimed)
+            RETURNING *
+            """, nativeQuery = true)
+    List<OutboxEvent> claimBatch(@Param("dispatcherId") String dispatcherId,
+                                 @Param("lockSeconds") int lockSeconds,
+                                 @Param("batchSize") int batchSize);
+
+    @Transactional
+    @Modifying
+    @Query(value = """
+            UPDATE outbox_events
+            SET status = 'PUBLISHED',
+                published_at = clock_timestamp(),
+                claim_token = NULL,
+                locked_by = NULL,
+                locked_until = NULL
+            WHERE id = :id
+              AND status = 'PROCESSING'
+              AND locked_by = :dispatcherId
+              AND claim_token = :claimToken
+            """, nativeQuery = true)
+    int markPublished(@Param("id") UUID id,
+                      @Param("dispatcherId") String dispatcherId,
+                      @Param("claimToken") UUID claimToken);
+
+    @Transactional
+    @Modifying
+    @Query(value = """
+            UPDATE outbox_events
+            SET status = CASE WHEN retry_count + 1 >= max_retries THEN 'FAILED' ELSE 'PENDING' END,
+                retry_count = retry_count + 1,
+                next_attempt_at = clock_timestamp() + (:backoffMs * INTERVAL '1 millisecond'),
+                last_error = :error,
+                claim_token = NULL,
+                locked_by = NULL,
+                locked_until = NULL
+            WHERE id = :id
+              AND status = 'PROCESSING'
+              AND locked_by = :dispatcherId
+              AND claim_token = :claimToken
+            """, nativeQuery = true)
+    int markFailedAttempt(@Param("id") UUID id,
+                          @Param("dispatcherId") String dispatcherId,
+                          @Param("claimToken") UUID claimToken,
+                          @Param("backoffMs") long backoffMs,
+                          @Param("error") String error);
+
+    @Transactional
+    @Modifying
+    @Query(value = """
+            UPDATE outbox_events
+            SET status = CASE WHEN retry_count + 1 >= max_retries THEN 'FAILED' ELSE 'PENDING' END,
+                retry_count = retry_count + 1,
+                last_error = 'Processing lock expired',
+                claim_token = NULL,
+                locked_by = NULL,
+                locked_until = NULL
+            WHERE status = 'PROCESSING' AND locked_until <= clock_timestamp()
+            """, nativeQuery = true)
+    int recoverExpiredProcessing();
+
+    @Transactional
+    @Modifying
+    @Query("DELETE FROM OutboxEvent e WHERE e.status = 'PUBLISHED' AND e.publishedAt < :cutoff")
+    int deletePublishedBefore(@Param("cutoff") Instant cutoff);
+}
