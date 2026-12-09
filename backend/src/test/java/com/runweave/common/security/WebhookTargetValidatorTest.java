@@ -1,10 +1,13 @@
 package com.runweave.common.security;
 
 import com.runweave.common.exception.BadRequestException;
+import com.runweave.worker.handler.CancellationReason;
+import com.runweave.worker.handler.ExecutionControl;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.time.Duration;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -84,5 +87,32 @@ class WebhookTargetValidatorTest {
         });
         assertThatThrownBy(() -> failingDns.validateAndResolve("https://missing.example/hook"))
                 .isInstanceOf(SsrfBlockedException.class);
+    }
+
+    @Test
+    void cancellationAwareValidateAndResolvePropagatesCancellationAndInterruption() throws Exception {
+        InetAddress publicIp = InetAddress.getByName("93.184.216.34");
+        WebhookTargetValidator validator = new WebhookTargetValidator(
+                registry, (host, timeout) -> List.of(publicIp));
+
+        ExecutionControl cancelled = ExecutionControl.unbounded();
+        cancelled.cancel(CancellationReason.LEASE_LOST);
+        assertThatThrownBy(() -> validator.validateAndResolve(
+                "https://hooks.example.com/events", Duration.ofSeconds(1), cancelled))
+                .isInstanceOf(SsrfBlockedException.class)
+                .satisfies(ex -> {
+                    SsrfBlockedException sbe = (SsrfBlockedException) ex;
+                    assertThat(sbe.isCancelled()).isTrue();
+                    assertThat(sbe.getCancellationReason()).isEqualTo(CancellationReason.LEASE_LOST);
+                });
+
+        Thread.currentThread().interrupt();
+        try {
+            assertThatThrownBy(() -> validator.validateAndResolve(
+                    "https://hooks.example.com/events", Duration.ofSeconds(1), ExecutionControl.unbounded()))
+                    .isInstanceOf(InterruptedException.class);
+        } finally {
+            Thread.interrupted();
+        }
     }
 }

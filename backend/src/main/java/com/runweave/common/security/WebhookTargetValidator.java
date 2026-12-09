@@ -1,5 +1,6 @@
 package com.runweave.common.security;
 
+import com.runweave.worker.handler.ExecutionControl;
 import org.springframework.stereotype.Component;
 
 import java.net.IDN;
@@ -46,6 +47,37 @@ public class WebhookTargetValidator {
     }
 
     public ValidatedWebhookTarget validateAndResolve(String rawUrl, Duration dnsTimeout) {
+        try {
+            return validateAndResolveInternal(rawUrl, dnsTimeout, null);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new SsrfBlockedException("Webhook DNS resolution interrupted", ex);
+        }
+    }
+
+    public ValidatedWebhookTarget validateAndResolve(
+            String rawUrl,
+            Duration dnsTimeout,
+            ExecutionControl executionControl) throws SsrfBlockedException, InterruptedException {
+        Objects.requireNonNull(executionControl, "executionControl must not be null");
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("Webhook destination validation interrupted");
+        }
+        return validateAndResolveInternal(rawUrl, dnsTimeout, executionControl);
+    }
+
+    private ValidatedWebhookTarget validateAndResolveInternal(
+            String rawUrl,
+            Duration dnsTimeout,
+            ExecutionControl executionControl) throws InterruptedException {
+        if (executionControl != null) {
+            executionControl.isExpired();
+            if (executionControl.isCancelled()) {
+                throw new SsrfBlockedException(
+                        "Webhook destination validation cancelled",
+                        DnsResolutionException.cancelled("unknown", executionControl.cancellationReason().orElse(null)));
+            }
+        }
         if (rawUrl == null || rawUrl.isBlank()) {
             throw new SsrfBlockedException("Webhook URL must not be empty");
         }
@@ -94,9 +126,22 @@ public class WebhookTargetValidator {
             addresses = List.of(parsedAuthority.ipLiteral());
         } else {
             try {
-                addresses = dnsResolverGateway.resolveAll(asciiHost, dnsTimeout);
+                addresses = executionControl != null
+                        ? dnsResolverGateway.resolveAll(asciiHost, dnsTimeout, executionControl)
+                        : dnsResolverGateway.resolveAll(asciiHost, dnsTimeout);
+            } catch (DnsResolutionException ex) {
+                throw new SsrfBlockedException("Unable to resolve webhook host: " + asciiHost, ex);
             } catch (UnknownHostException ex) {
                 throw new SsrfBlockedException("Unable to resolve webhook host: " + asciiHost, ex);
+            }
+        }
+
+        if (executionControl != null) {
+            executionControl.isExpired();
+            if (executionControl.isCancelled()) {
+                throw new SsrfBlockedException(
+                        "Webhook destination validation cancelled",
+                        DnsResolutionException.cancelled(asciiHost, executionControl.cancellationReason().orElse(null)));
             }
         }
 
