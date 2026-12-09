@@ -1,6 +1,7 @@
 package com.runweave.common.config;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -33,6 +34,11 @@ public record RunWeaveProperties(
     ) {
         public long effectiveLeaseDurationMs() {
             return leaseDurationMs > 0 ? leaseDurationMs : 60_000L;
+        }
+
+        @AssertTrue(message = "runweave.worker.heartbeat-ttl-seconds * 1000 must be greater than runweave.worker.heartbeat-interval-ms")
+        public boolean isHeartbeatTtlGreaterThanInterval() {
+            return heartbeatTtlSeconds * 1000L > heartbeatIntervalMs;
         }
     }
 

@@ -6,6 +6,11 @@ spring:
   threads:
     virtual:
       enabled: true
+  task:
+    scheduling:
+      shutdown:
+        await-termination: true
+        await-termination-period: 10s
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/runweave}
     username: ${SPRING_DATASOURCE_USERNAME:runweave}
