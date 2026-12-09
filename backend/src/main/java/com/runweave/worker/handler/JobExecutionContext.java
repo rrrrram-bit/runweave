@@ -11,8 +11,18 @@ public record JobExecutionContext(
         UUID jobId,
         UUID executionId,
         int attemptNumber,
-        Map<String, Object> payload
+        Map<String, Object> payload,
+        ExecutionControl executionControl
 ) {
+
+    public JobExecutionContext(
+            UUID jobId,
+            UUID executionId,
+            int attemptNumber,
+            Map<String, Object> payload
+    ) {
+        this(jobId, executionId, attemptNumber, payload, ExecutionControl.unbounded());
+    }
 
     public JobExecutionContext {
         Objects.requireNonNull(jobId, "jobId must not be null");
@@ -21,6 +31,7 @@ public record JobExecutionContext(
             throw new IllegalArgumentException("attemptNumber must be >= 1");
         }
         payload = JobPayloadSupport.deepFreezeMap(payload, "payload");
+        Objects.requireNonNull(executionControl, "executionControl must not be null");
     }
 }
 
