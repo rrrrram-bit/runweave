@@ -62,6 +62,10 @@ public class WorkerRegistrationService implements SmartLifecycle {
         return hostname;
     }
 
+    public boolean isRegistered() {
+        return registered.get();
+    }
+
     @Override
     public void start() {
         if (running.compareAndSet(false, true)) {

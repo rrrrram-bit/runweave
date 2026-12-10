@@ -61,13 +61,13 @@ public class LeaseReaperService {
             log.warn("Redis expired-lease scan failed; relying on PostgreSQL fallback scan: {}", ex.getMessage());
         }
 
-        Set<UUID> candidateJobIds = new LinkedHashSet<>(redisCandidateExecutions.keySet());
-        List<UUID> pgFallbackIds = jobRepository.findExpiredRunningJobIds(batchSize);
-        for (UUID id : pgFallbackIds) {
+        List<UUID> pgExpiredIds = jobRepository.findExpiredRunningJobIds(batchSize);
+        Set<UUID> candidateJobIds = new LinkedHashSet<>(pgExpiredIds);
+        for (UUID redisCandidate : redisCandidateExecutions.keySet()) {
             if (candidateJobIds.size() >= batchSize) {
                 break;
             }
-            candidateJobIds.add(id);
+            candidateJobIds.add(redisCandidate);
         }
 
         for (UUID jobId : candidateJobIds) {

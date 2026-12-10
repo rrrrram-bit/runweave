@@ -7,6 +7,8 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
+import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.validation.annotation.Validated;
 
 @Validated
@@ -30,15 +32,58 @@ public record RunWeaveProperties(
             @Positive long heartbeatIntervalMs,
             @Positive long heartbeatTtlSeconds,
             @Positive long leaseRenewalIntervalMs,
-            @Positive long leaseDurationMs
+            @Positive long leaseDurationMs,
+            @DefaultValue("30000") @Positive long shutdownGracePeriodMs,
+            @DefaultValue("5000") @Positive long shutdownCleanupTimeoutMs
     ) {
+        @ConstructorBinding
+        public WorkerProperties {
+        }
+
+        public WorkerProperties(
+                int maxConcurrency,
+                long pollIntervalMs,
+                long heartbeatIntervalMs,
+                long heartbeatTtlSeconds,
+                long leaseRenewalIntervalMs,
+                long leaseDurationMs
+        ) {
+            this(maxConcurrency, pollIntervalMs, heartbeatIntervalMs, heartbeatTtlSeconds,
+                    leaseRenewalIntervalMs, leaseDurationMs, 30_000L, 5_000L);
+        }
+
+        public long effectivePollIntervalMs() {
+            return pollIntervalMs > 0 ? pollIntervalMs : 250L;
+        }
+
         public long effectiveLeaseDurationMs() {
             return leaseDurationMs > 0 ? leaseDurationMs : 60_000L;
+        }
+
+        public long effectiveLeaseRenewalIntervalMs() {
+            return leaseRenewalIntervalMs > 0 ? leaseRenewalIntervalMs : 15_000L;
+        }
+
+        public long effectiveLeaseSafetyWindowMs() {
+            return Math.max(1L, effectiveLeaseDurationMs() - effectiveLeaseRenewalIntervalMs());
+        }
+
+        public long effectiveShutdownGracePeriodMs() {
+            return shutdownGracePeriodMs > 0 ? shutdownGracePeriodMs : 30_000L;
+        }
+
+        public long effectiveShutdownCleanupTimeoutMs() {
+            return shutdownCleanupTimeoutMs > 0 ? shutdownCleanupTimeoutMs : 5_000L;
         }
 
         @AssertTrue(message = "runweave.worker.heartbeat-ttl-seconds * 1000 must be greater than runweave.worker.heartbeat-interval-ms")
         public boolean isHeartbeatTtlGreaterThanInterval() {
             return heartbeatTtlSeconds * 1000L > heartbeatIntervalMs;
+        }
+
+        @AssertTrue(message = "runweave.worker.lease-renewal-interval-ms must be at most one-third of runweave.worker.lease-duration-ms")
+        public boolean isLeaseRenewalIntervalWithinOneThirdOfLeaseDuration() {
+            return leaseRenewalIntervalMs * 3L <= effectiveLeaseDurationMs();
         }
     }
 

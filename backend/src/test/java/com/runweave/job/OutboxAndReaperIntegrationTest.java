@@ -105,10 +105,11 @@ class OutboxAndReaperIntegrationTest {
 
         String workerId = "worker-test-" + UUID.randomUUID();
         jdbcTemplate.update(
-                "INSERT INTO workers (id, hostname, status, max_concurrency) VALUES (?, 'localhost', 'ACTIVE', 10)",
+                "INSERT INTO workers (id, hostname, status, max_concurrency, active_jobs) VALUES (?, 'localhost', 'ACTIVE', 10, 1)",
                 workerId
         );
 
+        UUID leaseToken = UUID.randomUUID();
         Job job = new Job();
         job.setCreatedBy(user.getId());
         job.setName("Reaper Test Job");
@@ -120,6 +121,7 @@ class OutboxAndReaperIntegrationTest {
         job.setRetryCount(0);
         job.setLeaseOwner(workerId);
         job.setLeaseEpoch(1L);
+        job.setLeaseToken(leaseToken);
         job.setLeaseExpiresAt(Instant.now().plusSeconds(60));
         job.setPayload(Map.of("k", "v"));
         job = jobRepository.save(job);
@@ -130,6 +132,7 @@ class OutboxAndReaperIntegrationTest {
         exec.setJobId(job.getId());
         exec.setWorkerId(workerId);
         exec.setLeaseEpoch(1L);
+        exec.setLeaseToken(leaseToken);
         exec.setAttemptNumber(1);
         exec.setStatus(ExecutionStatus.RUNNING);
         executionRepository.save(exec);

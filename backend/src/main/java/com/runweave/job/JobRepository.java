@@ -79,6 +79,24 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
             """, nativeQuery = true)
     Optional<Job> lockForClaim(@Param("jobId") UUID jobId);
 
+    @Query(value = """
+            SELECT * FROM jobs
+            WHERE status = 'QUEUED'
+              AND active_execution_id IS NULL
+            ORDER BY CASE priority
+                WHEN 'CRITICAL' THEN 0
+                WHEN 'HIGH' THEN 1
+                WHEN 'NORMAL' THEN 2
+                WHEN 'LOW' THEN 3
+                ELSE 4
+            END ASC,
+            created_at ASC,
+            id ASC
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    Optional<Job> lockNextQueuedJob();
+
     @Query("SELECT j.leaseExpiresAt FROM Job j WHERE j.id = :jobId")
     Optional<Instant> findLeaseExpiresAtById(@Param("jobId") UUID jobId);
 
@@ -136,6 +154,26 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
                    @Param("executionId") UUID executionId,
                    @Param("leaseEpoch") long leaseEpoch,
                    @Param("leaseDurationMs") long leaseDurationMs);
+
+    @Query(value = """
+            UPDATE jobs
+            SET lease_expires_at = clock_timestamp() + (:leaseDurationMs * INTERVAL '1 millisecond'),
+                updated_at = clock_timestamp()
+            WHERE id = :jobId
+              AND status = 'RUNNING'
+              AND active_execution_id = :executionId
+              AND lease_owner = :workerId
+              AND lease_epoch = :leaseEpoch
+              AND lease_token = :leaseToken
+              AND lease_expires_at > clock_timestamp()
+            RETURNING lease_expires_at
+            """, nativeQuery = true)
+    Optional<Instant> renewLeaseFenced(@Param("jobId") UUID jobId,
+                                       @Param("executionId") UUID executionId,
+                                       @Param("workerId") String workerId,
+                                       @Param("leaseEpoch") long leaseEpoch,
+                                       @Param("leaseToken") UUID leaseToken,
+                                       @Param("leaseDurationMs") long leaseDurationMs);
 
     @Modifying
     @Query(value = """
@@ -199,4 +237,155 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
     int markDeadLetterFenced(@Param("jobId") UUID jobId,
                              @Param("executionId") UUID executionId,
                              @Param("leaseEpoch") long leaseEpoch);
+
+    @Query(value = "SELECT * FROM jobs WHERE id = :jobId FOR UPDATE", nativeQuery = true)
+    Optional<Job> lockByIdForFinalization(@Param("jobId") UUID jobId);
+
+    @Query(value = "SELECT clock_timestamp()", nativeQuery = true)
+    Instant currentDatabaseTimestamp();
+
+    @Query(value = """
+            SELECT (
+                status = 'RUNNING'
+                AND active_execution_id = :executionId
+                AND lease_owner = :workerId
+                AND lease_epoch = :leaseEpoch
+                AND lease_token = :leaseToken
+                AND lease_expires_at > clock_timestamp()
+            )
+            FROM jobs
+            WHERE id = :jobId
+            """, nativeQuery = true)
+    Boolean isLeaseCurrentlyValid(@Param("jobId") UUID jobId,
+                                  @Param("executionId") UUID executionId,
+                                  @Param("workerId") String workerId,
+                                  @Param("leaseEpoch") long leaseEpoch,
+                                  @Param("leaseToken") UUID leaseToken);
+
+    @Modifying
+    @Query(value = """
+            UPDATE jobs
+            SET status = 'COMPLETED',
+                active_execution_id = NULL,
+                lease_owner = NULL,
+                lease_token = NULL,
+                lease_expires_at = NULL,
+                version = version + 1,
+                updated_at = clock_timestamp()
+            WHERE id = :jobId
+              AND active_execution_id = :executionId
+              AND lease_owner = :workerId
+              AND lease_epoch = :leaseEpoch
+              AND lease_token = :leaseToken
+              AND status = 'RUNNING'
+              AND lease_expires_at > clock_timestamp()
+            """, nativeQuery = true)
+    int markCompletedFenced(@Param("jobId") UUID jobId,
+                            @Param("executionId") UUID executionId,
+                            @Param("workerId") String workerId,
+                            @Param("leaseEpoch") long leaseEpoch,
+                            @Param("leaseToken") UUID leaseToken);
+
+    @Modifying
+    @Query(value = """
+            UPDATE jobs
+            SET status = 'RETRY_SCHEDULED',
+                retry_count = retry_count + 1,
+                next_run_at = :nextRunAt,
+                active_execution_id = NULL,
+                lease_owner = NULL,
+                lease_token = NULL,
+                lease_expires_at = NULL,
+                version = version + 1,
+                updated_at = clock_timestamp()
+            WHERE id = :jobId
+              AND active_execution_id = :executionId
+              AND lease_owner = :workerId
+              AND lease_epoch = :leaseEpoch
+              AND lease_token = :leaseToken
+              AND status = 'RUNNING'
+              AND lease_expires_at > clock_timestamp()
+            """, nativeQuery = true)
+    int markRetryScheduledFenced(@Param("jobId") UUID jobId,
+                                 @Param("executionId") UUID executionId,
+                                 @Param("workerId") String workerId,
+                                 @Param("leaseEpoch") long leaseEpoch,
+                                 @Param("leaseToken") UUID leaseToken,
+                                 @Param("nextRunAt") Instant nextRunAt);
+
+    @Modifying
+    @Query(value = """
+            UPDATE jobs
+            SET status = 'DEAD_LETTER',
+                active_execution_id = NULL,
+                lease_owner = NULL,
+                lease_token = NULL,
+                lease_expires_at = NULL,
+                version = version + 1,
+                updated_at = clock_timestamp()
+            WHERE id = :jobId
+              AND active_execution_id = :executionId
+              AND lease_owner = :workerId
+              AND lease_epoch = :leaseEpoch
+              AND lease_token = :leaseToken
+              AND status = 'RUNNING'
+              AND lease_expires_at > clock_timestamp()
+            """, nativeQuery = true)
+    int markDeadLetterFenced(@Param("jobId") UUID jobId,
+                             @Param("executionId") UUID executionId,
+                             @Param("workerId") String workerId,
+                             @Param("leaseEpoch") long leaseEpoch,
+                             @Param("leaseToken") UUID leaseToken);
+
+    @Modifying
+    @Query(value = """
+            UPDATE jobs
+            SET status = 'RETRY_SCHEDULED',
+                retry_count = retry_count + 1,
+                next_run_at = :nextRunAt,
+                active_execution_id = NULL,
+                lease_owner = NULL,
+                lease_token = NULL,
+                lease_expires_at = NULL,
+                version = version + 1,
+                updated_at = clock_timestamp()
+            WHERE id = :jobId
+              AND active_execution_id = :executionId
+              AND lease_owner = :workerId
+              AND lease_epoch = :leaseEpoch
+              AND lease_token = :leaseToken
+              AND status = 'RUNNING'
+              AND lease_expires_at <= clock_timestamp()
+            """, nativeQuery = true)
+    int markRetryScheduledExpiredFenced(@Param("jobId") UUID jobId,
+                                        @Param("executionId") UUID executionId,
+                                        @Param("workerId") String workerId,
+                                        @Param("leaseEpoch") long leaseEpoch,
+                                        @Param("leaseToken") UUID leaseToken,
+                                        @Param("nextRunAt") Instant nextRunAt);
+
+    @Modifying
+    @Query(value = """
+            UPDATE jobs
+            SET status = 'DEAD_LETTER',
+                next_run_at = NULL,
+                active_execution_id = NULL,
+                lease_owner = NULL,
+                lease_token = NULL,
+                lease_expires_at = NULL,
+                version = version + 1,
+                updated_at = clock_timestamp()
+            WHERE id = :jobId
+              AND active_execution_id = :executionId
+              AND lease_owner = :workerId
+              AND lease_epoch = :leaseEpoch
+              AND lease_token = :leaseToken
+              AND status = 'RUNNING'
+              AND lease_expires_at <= clock_timestamp()
+            """, nativeQuery = true)
+    int markDeadLetterExpiredFenced(@Param("jobId") UUID jobId,
+                                    @Param("executionId") UUID executionId,
+                                    @Param("workerId") String workerId,
+                                    @Param("leaseEpoch") long leaseEpoch,
+                                    @Param("leaseToken") UUID leaseToken);
 }

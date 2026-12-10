@@ -48,6 +48,25 @@ public interface WorkerRepository extends JpaRepository<Worker, String> {
     @Modifying
     @Query(value = """
             UPDATE workers
+            SET active_jobs = active_jobs + 1
+            WHERE id = :id
+              AND status = 'ACTIVE'
+              AND active_jobs < max_concurrency
+            """, nativeQuery = true)
+    int reserveCapacity(@Param("id") String id);
+
+    @Modifying
+    @Query(value = """
+            UPDATE workers
+            SET active_jobs = active_jobs - 1
+            WHERE id = :id
+              AND active_jobs > 0
+            """, nativeQuery = true)
+    int releaseCapacity(@Param("id") String id);
+
+    @Modifying
+    @Query(value = """
+            UPDATE workers
             SET active_jobs = GREATEST(0, active_jobs - 1)
             WHERE id = :id
             """, nativeQuery = true)
