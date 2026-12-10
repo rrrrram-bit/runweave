@@ -78,9 +78,11 @@ public class JobController {
     }
 
     @GetMapping("/jobs/{jobId}/executions")
-    public List<JobDtos.JobExecutionResponse> getExecutions(@AuthenticationPrincipal AuthenticatedUser user,
-                                                            @PathVariable UUID jobId) {
-        return jobService.getExecutions(user, jobId);
+    public JobDtos.JobExecutionsPage getExecutions(@AuthenticationPrincipal AuthenticatedUser user,
+                                                   @PathVariable UUID jobId,
+                                                   @RequestParam(defaultValue = "0") int page,
+                                                   @RequestParam(defaultValue = "20") int size) {
+        return jobService.getExecutions(user, jobId, page, size);
     }
 
     @GetMapping("/executions/{executionId}/logs")

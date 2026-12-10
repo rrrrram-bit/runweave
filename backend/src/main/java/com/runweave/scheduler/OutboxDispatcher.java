@@ -6,6 +6,9 @@ import com.runweave.common.security.LogRedactor;
 import com.runweave.job.RedisQueueService;
 import com.runweave.outbox.OutboxEvent;
 import com.runweave.outbox.OutboxEventRepository;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,6 +19,7 @@ import org.springframework.stereotype.Component;
 import java.net.InetAddress;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 @Component
@@ -29,22 +33,42 @@ public class OutboxDispatcher {
     private final RedisQueueService redisQueueService;
     private final RunWeaveProperties properties;
     private final String dispatcherId;
+    private final Counter dispatchFailureCounter;
 
     @Autowired
     public OutboxDispatcher(OutboxEventRepository outboxEventRepository,
                             RedisQueueService redisQueueService,
+                            RunWeaveProperties properties,
+                            MeterRegistry meterRegistry) {
+        this(outboxEventRepository, redisQueueService, properties, generateDispatcherId(), meterRegistry);
+    }
+
+    public OutboxDispatcher(OutboxEventRepository outboxEventRepository,
+                            RedisQueueService redisQueueService,
                             RunWeaveProperties properties) {
-        this(outboxEventRepository, redisQueueService, properties, generateDispatcherId());
+        this(outboxEventRepository, redisQueueService, properties, generateDispatcherId(), new SimpleMeterRegistry());
     }
 
     OutboxDispatcher(OutboxEventRepository outboxEventRepository,
                      RedisQueueService redisQueueService,
                      RunWeaveProperties properties,
                      String dispatcherId) {
+        this(outboxEventRepository, redisQueueService, properties, dispatcherId, new SimpleMeterRegistry());
+    }
+
+    OutboxDispatcher(OutboxEventRepository outboxEventRepository,
+                     RedisQueueService redisQueueService,
+                     RunWeaveProperties properties,
+                     String dispatcherId,
+                     MeterRegistry meterRegistry) {
         this.outboxEventRepository = outboxEventRepository;
         this.redisQueueService = redisQueueService;
         this.properties = properties;
         this.dispatcherId = dispatcherId;
+        Objects.requireNonNull(meterRegistry, "meterRegistry must not be null");
+        this.dispatchFailureCounter = Counter.builder("runweave.outbox.dispatch.failures")
+                .description("Number of failed outbox event dispatch attempts recorded by the dispatcher")
+                .register(meterRegistry);
     }
 
     public String getDispatcherId() {
@@ -109,12 +133,15 @@ public class OutboxDispatcher {
             if (updated == 0) {
                 log.warn("Outbox event {} failure update skipped; claim token no longer active (dispatcher={})",
                         event.getId(), dispatcherId);
-            } else if (event.getRetryCount() + 1 >= event.getMaxRetries()) {
-                log.error("Outbox event {} permanently FAILED after {} attempts (type={}): {}",
-                        event.getId(), event.getMaxRetries(), event.getEventType(), errorSummary);
             } else {
-                log.warn("Outbox event {} publish failed (attempt {}/{}), retry in {} ms: {}",
-                        event.getId(), event.getRetryCount() + 1, event.getMaxRetries(), backoffMs, errorSummary);
+                dispatchFailureCounter.increment();
+                if (event.getRetryCount() + 1 >= event.getMaxRetries()) {
+                    log.error("Outbox event {} permanently FAILED after {} attempts (type={}): {}",
+                            event.getId(), event.getMaxRetries(), event.getEventType(), errorSummary);
+                } else {
+                    log.warn("Outbox event {} publish failed (attempt {}/{}), retry in {} ms: {}",
+                            event.getId(), event.getRetryCount() + 1, event.getMaxRetries(), backoffMs, errorSummary);
+                }
             }
         }
     }

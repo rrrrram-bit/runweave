@@ -1,5 +1,7 @@
 package com.runweave.worker;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -9,6 +11,22 @@ import java.time.Instant;
 import java.util.Optional;
 
 public interface WorkerRepository extends JpaRepository<Worker, String> {
+
+    Page<Worker> findAllByOrderByLastHeartbeatAtDescIdAsc(Pageable pageable);
+
+    @Query(value = "SELECT clock_timestamp()", nativeQuery = true)
+    Instant currentDatabaseTimestamp();
+
+    @Query("""
+            SELECT w.status,
+                   COUNT(w),
+                   COALESCE(SUM(w.maxConcurrency), 0),
+                   COALESCE(SUM(w.activeJobs), 0),
+                   COALESCE(SUM(CASE WHEN w.maxConcurrency > w.activeJobs THEN w.maxConcurrency - w.activeJobs ELSE 0 END), 0)
+            FROM Worker w
+            GROUP BY w.status
+            """)
+    java.util.List<Object[]> summarizeFleetByStatus();
 
     @Query(value = "SELECT * FROM workers WHERE id = :id FOR UPDATE", nativeQuery = true)
     Optional<Worker> lockById(@Param("id") String id);

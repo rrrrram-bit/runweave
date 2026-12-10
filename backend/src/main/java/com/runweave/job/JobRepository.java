@@ -388,4 +388,25 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
                                     @Param("workerId") String workerId,
                                     @Param("leaseEpoch") long leaseEpoch,
                                     @Param("leaseToken") UUID leaseToken);
+
+    @Modifying(flushAutomatically = true)
+    @Query(value = """
+            UPDATE jobs
+            SET status = 'QUEUED',
+                retry_count = 0,
+                next_run_at = NULL,
+                active_execution_id = NULL,
+                lease_owner = NULL,
+                lease_token = NULL,
+                lease_expires_at = NULL,
+                version = version + 1,
+                updated_at = clock_timestamp()
+            WHERE id = :jobId
+              AND status = 'DEAD_LETTER'
+              AND active_execution_id IS NULL
+              AND lease_owner IS NULL
+              AND lease_token IS NULL
+              AND lease_expires_at IS NULL
+            """, nativeQuery = true)
+    int markReplayedFromDlq(@Param("jobId") UUID jobId);
 }

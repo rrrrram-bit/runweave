@@ -1,5 +1,7 @@
 package com.runweave.job;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -11,6 +13,8 @@ import java.util.UUID;
 
 public interface JobExecutionRepository extends JpaRepository<JobExecution, UUID> {
     List<JobExecution> findByJobIdOrderByAttemptNumberDesc(UUID jobId);
+
+    Page<JobExecution> findByJobIdOrderByAttemptNumberDesc(UUID jobId, Pageable pageable);
 
     @Query("SELECT COALESCE(MAX(e.attemptNumber), 0) + 1 FROM JobExecution e WHERE e.jobId = :jobId")
     int findNextAttemptNumber(@Param("jobId") UUID jobId);

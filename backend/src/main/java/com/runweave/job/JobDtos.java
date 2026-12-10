@@ -133,6 +133,15 @@ public final class JobDtos {
         }
     }
 
+    public record JobExecutionsPage(
+            List<JobExecutionResponse> executions,
+            int page,
+            int size,
+            long totalElements,
+            int totalPages,
+            boolean hasNext
+    ) {}
+
     public record JobLogEntry(
             Long id,
             LogLevel level,

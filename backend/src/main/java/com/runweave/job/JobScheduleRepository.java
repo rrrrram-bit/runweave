@@ -16,6 +16,10 @@ public interface JobScheduleRepository extends JpaRepository<JobSchedule, UUID> 
 
     long countByCreatedByAndActiveTrue(UUID createdBy);
 
+    long countByCreatedBy(UUID createdBy);
+
+    long countByActiveTrue();
+
     @Query(value = """
             SELECT * FROM job_schedules
             WHERE is_active = TRUE AND next_run_at <= :now

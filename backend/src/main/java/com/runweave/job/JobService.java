@@ -154,23 +154,44 @@ public class JobService {
     }
 
     @Transactional(readOnly = true)
-    public List<JobDtos.JobExecutionResponse> getExecutions(AuthenticatedUser user, UUID jobId) {
+    public JobDtos.JobExecutionsPage getExecutions(AuthenticatedUser user, UUID jobId, int page, int size) {
+        if (page < 0) {
+            throw new BadRequestException("invalid-pagination", "page must be greater than or equal to 0");
+        }
+        if (size < 1 || size > 100) {
+            throw new BadRequestException("invalid-pagination", "size must be between 1 and 100");
+        }
         getOwnedJob(user, jobId);
-        return executionRepository.findByJobIdOrderByAttemptNumberDesc(jobId)
+        Page<JobExecution> result = executionRepository.findByJobIdOrderByAttemptNumberDesc(
+                jobId, PageRequest.of(page, size));
+        List<JobDtos.JobExecutionResponse> executions = result.getContent()
                 .stream()
                 .map(JobDtos.JobExecutionResponse::from)
                 .toList();
+        return new JobDtos.JobExecutionsPage(
+                executions,
+                result.getNumber(),
+                result.getSize(),
+                result.getTotalElements(),
+                result.getTotalPages(),
+                result.hasNext()
+        );
     }
 
     @Transactional(readOnly = true)
     public JobDtos.JobLogsPage getLogs(AuthenticatedUser user, UUID executionId, long afterId, int limit) {
+        if (afterId < 0) {
+            throw new BadRequestException("invalid-pagination", "afterId must be greater than or equal to 0");
+        }
+        if (limit < 1 || limit > 500) {
+            throw new BadRequestException("invalid-pagination", "limit must be between 1 and 500");
+        }
         JobExecution execution = executionRepository.findById(executionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Execution not found"));
         getOwnedJob(user, execution.getJobId());
 
-        int boundedLimit = Math.min(Math.max(limit, 1), 500);
         List<JobDtos.JobLogEntry> entries = logRepository
-                .findByExecutionIdAndIdGreaterThanOrderByIdAsc(executionId, afterId, PageRequest.of(0, boundedLimit))
+                .findByExecutionIdAndIdGreaterThanOrderByIdAsc(executionId, afterId, PageRequest.of(0, limit))
                 .stream()
                 .map(JobDtos.JobLogEntry::from)
                 .toList();
