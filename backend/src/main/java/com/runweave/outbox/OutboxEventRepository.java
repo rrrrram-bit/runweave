@@ -11,11 +11,16 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> {
 
     Page<OutboxEvent> findByStatusOrderByCreatedAtDesc(OutboxStatus status, Pageable pageable);
+
+    Page<OutboxEvent> findByStatusOrderByCreatedAtDescIdAsc(OutboxStatus status, Pageable pageable);
+
+    Page<OutboxEvent> findAllByOrderByCreatedAtDescIdAsc(Pageable pageable);
 
     long countByStatus(OutboxStatus status);
 
@@ -131,4 +136,24 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> 
     @Modifying
     @Query("DELETE FROM OutboxEvent e WHERE e.status = 'PUBLISHED' AND e.publishedAt < :cutoff")
     int deletePublishedBefore(@Param("cutoff") Instant cutoff);
+
+    @Query(value = "SELECT * FROM outbox_events WHERE id = :id FOR UPDATE", nativeQuery = true)
+    Optional<OutboxEvent> lockByIdForUpdate(@Param("id") UUID id);
+
+    @Query(value = """
+            UPDATE outbox_events
+            SET status = 'PENDING',
+                retry_count = 0,
+                next_attempt_at = clock_timestamp(),
+                claim_token = NULL,
+                locked_by = NULL,
+                locked_until = NULL
+            WHERE id = :id
+              AND status = 'FAILED'
+              AND claim_token IS NULL
+              AND locked_by IS NULL
+              AND locked_until IS NULL
+            RETURNING next_attempt_at
+            """, nativeQuery = true)
+    Optional<Instant> retryFailedEvent(@Param("id") UUID id);
 }

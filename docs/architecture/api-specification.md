@@ -53,8 +53,9 @@ Every endpoint enforces both **role-based access control (RBAC)** and **resource
 | **Admin** | `GET` | `/api/v1/dlq` | `ADMIN` | Global | Paginated list of DLQ entries (`unresolvedOnly=true`, ordered by `failedAt DESC, id ASC`). |
 | **Admin** | `GET` | `/api/v1/dlq/{dlqId}` | `ADMIN` | Global | Retrieve a single DLQ entry with sanitized `jobSnapshot` and redacted `failureReason`. |
 | **Admin** | `POST` | `/api/v1/dlq/{dlqId}/replay` | `ADMIN` | Global | Transactionally mark DLQ reprocessed, reset job to `QUEUED`, and enqueue `JOB_REPLAY_ENQUEUE` via outbox. |
-| **Admin** | `GET` | `/api/v1/admin/outbox` | `ADMIN` | Global | List `FAILED` or `PENDING` outbox events for operational inspection. |
-| **Admin** | `POST` | `/api/v1/admin/outbox/{eventId}/retry` | `ADMIN` | Global | Reset a permanently `FAILED` outbox event to `PENDING` for re-dispatch. |
+| **Admin** | `GET` | `/api/v1/admin/outbox` | `ADMIN` | Global | Paginated list of outbox events (`status` optional, ordered by `createdAt DESC, id ASC`). |
+| **Admin** | `GET` | `/api/v1/admin/outbox/{eventId}` | `ADMIN` | Global | Detailed outbox event view (redacted `payload` and `lastError`; omits `claimToken`). |
+| **Admin** | `POST` | `/api/v1/admin/outbox/{eventId}/retry` | `ADMIN` | Global | Conditionally transition a `FAILED` outbox event to `PENDING` (`retryCount = 0`). |
 
 ---
 
@@ -475,8 +476,72 @@ Returns capacity and PostgreSQL-authoritative heartbeat health for a single work
 }
 ```
 
+#### `GET /api/v1/admin/outbox?status=FAILED&page=0&size=20` (`ADMIN` Only)
+Returns a paginated list of outbox events ordered deterministically by `createdAt DESC, id ASC`. Protected by both URL-level (`/api/v1/admin/**`) and method-level (`@PreAuthorize("hasRole('ADMIN')")`) authorization.
+
+**Query Parameters:**
+- `status`: Optional `OutboxStatus` filter (`PENDING`, `PROCESSING`, `PUBLISHED`, `FAILED`). Invalid enum values return `400 Bad Request` (RFC 7807 `ProblemDetail`).
+- `page`: Zero-based page index (`default = 0`, `min = 0`). Values `< 0` return `400 Bad Request`.
+- `size`: Page size (`default = 20`, `min = 1`, `max = 100`). Values `< 1` or `> 100` return `400 Bad Request`.
+
+`claimToken` is never exposed. `payload` is recursively sanitized via `LogRedactor.redactMetadata(...)` and `lastError` is redacted via `LogRedactor.redact(...)`.
+
+**Response (`200 OK`):**
+```json
+{
+  "events": [
+    {
+      "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "aggregateType": "JOB",
+      "aggregateId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "eventType": "JOB_ENQUEUE_READY",
+      "payload": {
+        "jobId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "priority": "HIGH"
+      },
+      "status": "FAILED",
+      "retryCount": 10,
+      "maxRetries": 10,
+      "nextAttemptAt": "2026-12-10T09:10:00Z",
+      "lastError": "Redis connection refused",
+      "lockedBy": null,
+      "lockedUntil": null,
+      "createdAt": "2026-12-10T09:00:00Z",
+      "publishedAt": null
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "hasNext": false
+}
+```
+
+#### `GET /api/v1/admin/outbox/{eventId}` (`ADMIN` Only)
+Returns a single `OutboxEventResponse` with redacted `payload` and `lastError` and without `claimToken`. Returns `404 Not Found` if `eventId` does not exist.
+
 #### `POST /api/v1/admin/outbox/{eventId}/retry` (`ADMIN` Only)
-Resets a permanently `FAILED` outbox event to `status = 'PENDING', retry_count = 0, next_attempt_at = NOW()`.
+Manually transitions an eligible `FAILED` outbox event back to `PENDING` for asynchronous dispatch by `OutboxDispatcher`:
+1. Acquires a row lock (`SELECT * FROM outbox_events WHERE id = :id FOR UPDATE`). Returns `404 Not Found` if missing.
+2. Verifies `status == FAILED` and `claim_token IS NULL AND locked_by IS NULL AND locked_until IS NULL`. Otherwise returns `409 Conflict` (`PENDING`, `PROCESSING`, `PUBLISHED`, or unexpected claim metadata).
+3. Executes a conditional `UPDATE ... WHERE id = :id AND status = 'FAILED' AND claim_token IS NULL AND locked_by IS NULL AND locked_until IS NULL RETURNING next_attempt_at` setting `status = 'PENDING'`, `retry_count = 0`, `next_attempt_at = clock_timestamp()`.
+4. Never publishes directly to Redis inside the admin transaction and never overwrites a live `PROCESSING` claim.
+
+**Retry Budget & Diagnostic Semantics:**
+- `retryCount` is reset to `0` to grant a fresh dispatch cycle (representing attempts within the current dispatch cycle rather than lifetime attempts).
+- `lastError` is preserved across manual retry so operators retain the most recent failure diagnostic until a subsequent dispatch attempt fails and overwrites it.
+- `id`, `aggregateType`, `aggregateId`, `eventType`, `payload`, `maxRetries`, and `createdAt` remain unchanged.
+
+**Response (`200 OK`):**
+```json
+{
+  "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "status": "PENDING",
+  "retryCount": 0,
+  "nextAttemptAt": "2026-12-10T09:20:00Z"
+}
+```
 
 ---
 
