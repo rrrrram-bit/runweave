@@ -50,8 +50,9 @@ Every endpoint enforces both **role-based access control (RBAC)** and **resource
 | **Admin** | `GET` | `/api/v1/admin/jobs/{jobId}` | `ADMIN` | Global | Full diagnostic job view (includes `activeExecutionId`, `leaseOwner`, `leaseEpoch`, `leaseExpiresAt`; omits `leaseToken`). |
 | **Admin** | `GET` | `/api/v1/workers` | `ADMIN` | Global | Paginated list of registered workers and PostgreSQL-derived heartbeat health. |
 | **Admin** | `GET` | `/api/v1/workers/{workerId}` | `ADMIN` | Global | Detailed worker capacity and heartbeat health for a single worker. |
-| **Admin** | `GET` | `/api/v1/dlq` | `ADMIN` | Global | List DLQ entries (filterable by `unresolvedOnly=true`). |
-| **Admin** | `POST` | `/api/v1/dlq/{dlqId}/retry` | `ADMIN` | Global | Transactionally mark DLQ resolved, reset job, and enqueue via outbox. |
+| **Admin** | `GET` | `/api/v1/dlq` | `ADMIN` | Global | Paginated list of DLQ entries (`unresolvedOnly=true`, ordered by `failedAt DESC, id ASC`). |
+| **Admin** | `GET` | `/api/v1/dlq/{dlqId}` | `ADMIN` | Global | Retrieve a single DLQ entry with sanitized `jobSnapshot` and redacted `failureReason`. |
+| **Admin** | `POST` | `/api/v1/dlq/{dlqId}/replay` | `ADMIN` | Global | Transactionally mark DLQ reprocessed, reset job to `QUEUED`, and enqueue `JOB_REPLAY_ENQUEUE` via outbox. |
 | **Admin** | `GET` | `/api/v1/admin/outbox` | `ADMIN` | Global | List `FAILED` or `PENDING` outbox events for operational inspection. |
 | **Admin** | `POST` | `/api/v1/admin/outbox/{eventId}/retry` | `ADMIN` | Global | Reset a permanently `FAILED` outbox event to `PENDING` for re-dispatch. |
 
@@ -263,10 +264,59 @@ Uses keyset cursor pagination ordered by log `id ASC`. Sensitive values are reda
 When no newer logs exist after `afterId`, `logs` is empty and `nextCursor` equals `afterId`.
 
 #### `GET /api/v1/dlq?unresolvedOnly=true&page=0&size=20` (`ADMIN` Only)
-Lists DLQ entries. When `unresolvedOnly=false`, includes historical reprocessed entries (`reprocessedAt != null`).
+Lists DLQ entries ordered deterministically by `failedAt DESC, id ASC`. Supports `unresolvedOnly=true` (default, `reprocessedAt IS NULL`) and `unresolvedOnly=false` (includes historical reprocessed entries). `page` must be `>= 0` and `size` must be between `1` and `100`.
 
-#### `POST /api/v1/dlq/{dlqId}/retry` (`ADMIN` Only)
-Transactionally marks the DLQ entry `reprocessed_at = NOW()`, resets `jobs.status = 'QUEUED'`, `retry_count = 0`, clears lease fields, and inserts a `JOB_REPLAY_ENQUEUE` event into `outbox_events`. Returns `409 Conflict` if already reprocessed.
+**Response (`200 OK`):**
+```json
+{
+  "entries": [
+    {
+      "id": "d4e5f6a7-b8c9-0123-4567-89abcdef0123",
+      "jobId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "lastExecutionId": "8f14e45f-ceea-467a-a8e2-29199c62c221",
+      "jobSnapshot": {
+        "jobId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "name": "webhook-notification",
+        "jobType": "HTTP_WEBHOOK",
+        "priority": "NORMAL",
+        "scheduleType": "IMMEDIATE",
+        "maxRetries": 3,
+        "retryCount": 3,
+        "timeoutMs": 30000,
+        "payload": {
+          "url": "https://api.example.com/hook",
+          "headers": {
+            "Authorization": "[REDACTED]"
+          }
+        }
+      },
+      "failureReason": "HTTP 502 Bad Gateway",
+      "totalAttempts": 4,
+      "failedAt": "2026-12-08T05:55:00Z",
+      "reprocessedAt": null,
+      "reprocessedBy": null
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "hasNext": false
+}
+```
+`stackTrace`, `leaseToken`, and all other lease credentials are omitted. `jobSnapshot` is restricted to safe metadata fields and nested `payload` values are redacted via `LogRedactor`. `failureReason` is also redacted via `LogRedactor`.
+
+#### `GET /api/v1/dlq/{dlqId}` (`ADMIN` Only)
+Returns a single `DlqEntryResponse` with the same sanitized snapshot and redacted `failureReason`. Returns `404 Not Found` if `dlqId` does not exist.
+
+#### `POST /api/v1/dlq/{dlqId}/replay` (`ADMIN` Only)
+Transactionally replays a dead-lettered job using the global lock order (`jobs -> dead_letter_jobs`) without touching Redis directly:
+1. Locks the target `jobs` row (`FOR UPDATE`) and the `dead_letter_jobs` row (`FOR UPDATE`).
+2. Marks `dead_letter_jobs.reprocessed_at = clock_timestamp()` and `reprocessed_by = currentAdmin.id`.
+3. Conditionally transitions `jobs` from `DEAD_LETTER` to `QUEUED`, resets `retry_count = 0`, clears `next_run_at`, `active_execution_id`, `lease_owner`, `lease_token`, and `lease_expires_at`, and increments `version`. Execution attempt history (`job_executions.attempt_number`) is preserved and remains monotonically increasing.
+4. Inserts a `JOB_REPLAY_ENQUEUE` event into `outbox_events` within the same transaction for asynchronous dispatch by `OutboxDispatcher`.
+
+Returns `404 Not Found` if the DLQ entry does not exist, and `409 Conflict` if the DLQ entry was already reprocessed, the job is not in `DEAD_LETTER` status, or active execution/lease fields are non-null.
 
 **Response (`200 OK`):**
 ```json
@@ -274,7 +324,8 @@ Transactionally marks the DLQ entry `reprocessed_at = NOW()`, resets `jobs.statu
   "dlqId": "d4e5f6a7-b8c9-0123-4567-89abcdef0123",
   "jobId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "status": "QUEUED",
-  "reprocessedAt": "2026-12-08T06:00:00Z"
+  "reprocessedAt": "2026-12-08T06:00:00Z",
+  "reprocessedBy": "11111111-2222-3333-4444-555555555555"
 }
 ```
 
