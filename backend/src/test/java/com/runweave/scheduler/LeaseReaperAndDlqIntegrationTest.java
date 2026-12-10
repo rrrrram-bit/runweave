@@ -220,6 +220,7 @@ class LeaseReaperAndDlqIntegrationTest {
     private record RunningFixture(Job job, UUID executionId) {}
 
     private RunningFixture createRunningJob(int maxRetries, int retryCount, Instant leaseExpiresAt) {
+        UUID leaseToken = UUID.randomUUID();
         Job job = new Job();
         job.setCreatedBy(testUser.getId());
         job.setName("Reaper Job");
@@ -233,6 +234,7 @@ class LeaseReaperAndDlqIntegrationTest {
         job.setBackoffMultiplier(2.0);
         job.setLeaseOwner(workerId);
         job.setLeaseEpoch(1L);
+        job.setLeaseToken(leaseToken);
         job.setLeaseExpiresAt(leaseExpiresAt);
         job.setPayload(Map.of("k", "v"));
         job = jobRepository.save(job);
@@ -243,11 +245,13 @@ class LeaseReaperAndDlqIntegrationTest {
         exec.setJobId(job.getId());
         exec.setWorkerId(workerId);
         exec.setLeaseEpoch(1L);
+        exec.setLeaseToken(leaseToken);
         exec.setAttemptNumber(retryCount + 1);
         exec.setStatus(ExecutionStatus.RUNNING);
         executionRepository.save(exec);
 
         jdbcTemplate.update("UPDATE jobs SET active_execution_id = ? WHERE id = ?", execId, job.getId());
+        jdbcTemplate.update("UPDATE workers SET active_jobs = active_jobs + 1 WHERE id = ?", workerId);
         return new RunningFixture(jobRepository.findById(job.getId()).orElseThrow(), execId);
     }
 }

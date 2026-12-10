@@ -25,6 +25,7 @@ class WorkerRegistrationProfileTest {
         for (String profile : new String[]{"worker", "all"}) {
             try (ConfigurableApplicationContext ctx = startContext(profile)) {
                 assertThat(ctx.getBeansOfType(WorkerRegistrationService.class)).hasSize(1);
+                assertThat(ctx.getBeansOfType(WorkerPoller.class)).hasSize(1);
                 assertThat(ctx.getBeansOfType(JobHandlerRegistry.class)).hasSize(1);
                 assertThat(ctx.getBeansOfType(JobLogService.class)).hasSize(1);
             }
@@ -33,6 +34,7 @@ class WorkerRegistrationProfileTest {
         for (String profile : new String[]{"api", "scheduler"}) {
             try (ConfigurableApplicationContext ctx = startContext(profile)) {
                 assertThat(ctx.getBeansOfType(WorkerRegistrationService.class)).isEmpty();
+                assertThat(ctx.getBeansOfType(WorkerPoller.class)).isEmpty();
                 assertThat(ctx.getBeansOfType(JobHandlerRegistry.class)).isEmpty();
                 assertThat(ctx.getBeansOfType(JobLogService.class)).isEmpty();
             }
@@ -51,6 +53,22 @@ class WorkerRegistrationProfileTest {
                         "--runweave.jwt.secret=0123456789abcdef0123456789abcdef",
                         "--runweave.worker.heartbeat-interval-ms=30000",
                         "--runweave.worker.heartbeat-ttl-seconds=30"
+                ))
+                .hasRootCauseInstanceOf(BindValidationException.class);
+    }
+
+    @Test
+    void rejectsLeaseRenewalIntervalGreaterThanOneThirdOfLeaseDuration() {
+        assertThatThrownBy(() -> new SpringApplicationBuilder(RunWeaveApplication.class)
+                .profiles("worker")
+                .web(WebApplicationType.NONE)
+                .run(
+                        "--spring.datasource.url=" + postgres.getJdbcUrl(),
+                        "--spring.datasource.username=" + postgres.getUsername(),
+                        "--spring.datasource.password=" + postgres.getPassword(),
+                        "--runweave.jwt.secret=0123456789abcdef0123456789abcdef",
+                        "--runweave.worker.lease-renewal-interval-ms=25000",
+                        "--runweave.worker.lease-duration-ms=60000"
                 ))
                 .hasRootCauseInstanceOf(BindValidationException.class);
     }

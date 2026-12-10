@@ -16,14 +16,14 @@ import java.util.UUID;
 /**
  * Shared package-private helpers for deep-freezing payload/result maps and validating handler payloads.
  */
-final class JobPayloadSupport {
+public final class JobPayloadSupport {
 
     static final int MAX_NESTING_DEPTH = 32;
 
     private JobPayloadSupport() {
     }
 
-    static Map<String, Object> deepFreezeMap(Map<String, Object> source, String fieldName) {
+    public static Map<String, Object> deepFreezeMap(Map<String, Object> source, String fieldName) {
         if (source == null || source.isEmpty()) {
             return Map.of();
         }

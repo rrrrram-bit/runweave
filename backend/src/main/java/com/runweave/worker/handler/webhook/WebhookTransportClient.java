@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -153,6 +154,8 @@ public final class WebhookTransportClient {
 
         AutoCloseable cancelRegistration = executionControl.onCancel(abortAll);
         WebhookHttpClientFactory.ManagedWebhookClient localClient = null;
+        Future<WebhookTransportResponse> localFuture = null;
+        CountDownLatch startGate = new CountDownLatch(1);
         try {
             if (isAbortedOrCancelled(aborted, executionControl)) {
                 abortAll.run();
@@ -182,7 +185,17 @@ public final class WebhookTransportClient {
 
             final WebhookHttpClientFactory.ManagedWebhookClient executionClient = localClient;
             final long startNanos = System.nanoTime();
-            Future<WebhookTransportResponse> future = transportExecutor.submit(() -> {
+            localFuture = transportExecutor.submit(() -> {
+                try {
+                    startGate.await();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    abortAll.run();
+                    throw new WebhookTransportException(
+                            WebhookTransportException.Kind.CANCELLED,
+                            "Webhook execution interrupted before start",
+                            ex);
+                }
                 if (isAbortedOrCancelled(aborted, executionControl) || Thread.currentThread().isInterrupted()) {
                     abortAll.run();
                     throw new WebhookTransportException(
@@ -215,24 +228,26 @@ public final class WebhookTransportClient {
             });
 
             lifecycleProbe.beforeFuturePublish();
-            futureRef.set(future);
+            futureRef.set(localFuture);
             lifecycleProbe.afterFuturePublish();
-            if (isAbortedOrCancelled(aborted, executionControl)) {
+            if (aborted.get() || executionControl.isCancelled()) {
                 abortAll.run();
                 throw new WebhookTransportException(
                         WebhookTransportException.Kind.CANCELLED, "Webhook execution cancelled after submission");
             }
 
             long remainingWaitNanos = effectiveDeadlineNanos - System.nanoTime();
-            if (remainingWaitNanos <= 0L) {
+            if (executionControl.isExpired() || remainingWaitNanos <= 0L) {
                 abortAll.run();
                 throw new WebhookTransportException(
                         WebhookTransportException.Kind.TIMEOUT,
                         "Webhook HTTP request timed out after " + effectiveTimeoutMs + " ms");
             }
 
+            startGate.countDown();
+
             try {
-                return future.get(remainingWaitNanos, TimeUnit.NANOSECONDS);
+                return localFuture.get(remainingWaitNanos, TimeUnit.NANOSECONDS);
             } catch (TimeoutException ex) {
                 abortAll.run();
                 throw new WebhookTransportException(
@@ -269,6 +284,10 @@ public final class WebhookTransportClient {
                 // Best-effort listener cleanup
             }
             cleanupPublishedResources.run();
+            if (localFuture != null) {
+                localFuture.cancel(true);
+            }
+            startGate.countDown();
             if (localClient != null) {
                 try {
                     localClient.closeImmediate();

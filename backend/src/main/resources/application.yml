@@ -49,6 +49,8 @@ runweave:
     heartbeat-ttl-seconds: 30
     lease-renewal-interval-ms: 15000
     lease-duration-ms: 60000
+    shutdown-grace-period-ms: 30000
+    shutdown-cleanup-timeout-ms: 5000
   scheduler:
     promote-interval-ms: 1000
     reaper-interval-ms: 15000

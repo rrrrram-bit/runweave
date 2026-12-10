@@ -85,6 +85,7 @@ class WebhookTransportCancellationRaceTest {
             WebhookRequestSpec spec = parser.parse(localTarget("/race"), Map.of("method", "GET"));
 
             for (RacePoint point : RacePoint.values()) {
+                int hitsBefore = serverHits.get();
                 CountDownLatch reached = new CountDownLatch(1);
                 CountDownLatch cancelled = new CountDownLatch(1);
                 ExecutionControl control = ExecutionControl.unbounded();
@@ -157,6 +158,9 @@ class WebhookTransportCancellationRaceTest {
                         .isInstanceOf(WebhookTransportException.class)
                         .satisfies(ex -> assertThat(((WebhookTransportException) ex).getKind())
                                 .isEqualTo(WebhookTransportException.Kind.CANCELLED));
+                assertThat(serverHits.get() - hitsBefore)
+                        .as("Race point %s must not send or accept any HTTP request", point)
+                        .isZero();
             }
 
             // None of the pre-send/post-submit cancelled races should have sent an HTTP request
