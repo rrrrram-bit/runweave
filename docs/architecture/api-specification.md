@@ -48,7 +48,8 @@ Every endpoint enforces both **role-based access control (RBAC)** and **resource
 | **Dashboard** | `GET` | `/api/v1/dashboard/summary` | `USER`, `ADMIN` | Scoped to `currentUser.id` | User-specific job status counts and active schedule count. |
 | **Admin** | `GET` | `/api/v1/admin/dashboard/summary` | `ADMIN` | Global | System-wide queue depths, job counts, outbox lag, and worker fleet capacity. |
 | **Admin** | `GET` | `/api/v1/admin/jobs/{jobId}` | `ADMIN` | Global | Full diagnostic job view (includes `activeExecutionId`, `leaseOwner`, `leaseEpoch`, `leaseExpiresAt`; omits `leaseToken`). |
-| **Admin** | `GET` | `/api/v1/workers` | `ADMIN` | Global | List all registered workers and live heartbeat health. |
+| **Admin** | `GET` | `/api/v1/workers` | `ADMIN` | Global | Paginated list of registered workers and PostgreSQL-derived heartbeat health. |
+| **Admin** | `GET` | `/api/v1/workers/{workerId}` | `ADMIN` | Global | Detailed worker capacity and heartbeat health for a single worker. |
 | **Admin** | `GET` | `/api/v1/dlq` | `ADMIN` | Global | List DLQ entries (filterable by `unresolvedOnly=true`). |
 | **Admin** | `POST` | `/api/v1/dlq/{dlqId}/retry` | `ADMIN` | Global | Transactionally mark DLQ resolved, reset job, and enqueue via outbox. |
 | **Admin** | `GET` | `/api/v1/admin/outbox` | `ADMIN` | Global | List `FAILED` or `PENDING` outbox events for operational inspection. |
@@ -297,8 +298,64 @@ Returns metrics strictly for `currentUser.id`:
 #### `GET /api/v1/admin/dashboard/summary` (`ADMIN` Only — System-Wide)
 Returns global queue depths from Redis, cluster-wide job counts, failed outbox count, and worker fleet utilization.
 
-#### `GET /api/v1/workers` (`ADMIN` Only)
-Returns all registered workers, their `status`, `maxConcurrency`, `activeJobs`, and `lastHeartbeatAt`.
+#### `GET /api/v1/workers?page=0&size=20` (`ADMIN` Only)
+Returns a bounded page of registered workers ordered deterministically by `lastHeartbeatAt DESC, id ASC`.
+Worker state and heartbeat health are derived from PostgreSQL (`workers.last_heartbeat_at` and `runweave.worker.heartbeat-ttl-seconds`).
+
+**Query Parameters:**
+- `page`: Zero-based page index (`default = 0`, `min = 0`). Values `< 0` return `400 Bad Request` (RFC 7807 `ProblemDetail`).
+- `size`: Page size (`default = 20`, `min = 1`, `max = 100`). Values `< 1` or `> 100` return `400 Bad Request`.
+
+**Heartbeat Health Semantics:**
+- `availableCapacity = max(0, maxConcurrency - activeJobs)`
+- `heartbeatAgeSeconds = max(0, secondsBetween(lastHeartbeatAt, currentTime))`
+- `heartbeatHealthy = true` when `status` is `ACTIVE` or `DRAINING` and `lastHeartbeatAt` is within `runweave.worker.heartbeat-ttl-seconds`; `false` when stale or when `status` is `OFFLINE`.
+
+**Response (`200 OK`):**
+```json
+{
+  "workers": [
+    {
+      "id": "worker-node-1-8f2a",
+      "hostname": "worker-node-1",
+      "status": "ACTIVE",
+      "version": "1.0.0",
+      "registeredAt": "2026-12-10T09:00:00Z",
+      "lastHeartbeatAt": "2026-12-10T09:15:00Z",
+      "maxConcurrency": 50,
+      "activeJobs": 4,
+      "availableCapacity": 46,
+      "heartbeatAgeSeconds": 5,
+      "heartbeatHealthy": true
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "hasNext": false
+}
+```
+
+#### `GET /api/v1/workers/{workerId}` (`ADMIN` Only)
+Returns capacity and PostgreSQL-authoritative heartbeat health for a single worker (`404 Not Found` if missing, `403 Forbidden` for non-admin `USER`, `401 Unauthorized` if unauthenticated).
+
+**Response (`200 OK`):**
+```json
+{
+  "id": "worker-node-1-8f2a",
+  "hostname": "worker-node-1",
+  "status": "DRAINING",
+  "version": "1.0.0",
+  "registeredAt": "2026-12-10T09:00:00Z",
+  "lastHeartbeatAt": "2026-12-10T09:15:00Z",
+  "maxConcurrency": 50,
+  "activeJobs": 2,
+  "availableCapacity": 48,
+  "heartbeatAgeSeconds": 5,
+  "heartbeatHealthy": true
+}
+```
 
 #### `POST /api/v1/admin/outbox/{eventId}/retry` (`ADMIN` Only)
 Resets a permanently `FAILED` outbox event to `status = 'PENDING', retry_count = 0, next_attempt_at = NOW()`.
