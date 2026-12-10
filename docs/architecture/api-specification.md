@@ -43,7 +43,7 @@ Every endpoint enforces both **role-based access control (RBAC)** and **resource
 | **Schedules** | `POST` | `/api/v1/schedules/{scheduleId}/pause` | `USER`, `ADMIN` | Owner or `ADMIN` | Pause a recurring schedule (`is_active = false`). |
 | **Schedules** | `POST` | `/api/v1/schedules/{scheduleId}/resume` | `USER`, `ADMIN` | Owner or `ADMIN` | Resume a schedule and recompute `next_run_at`. |
 | **Schedules** | `DELETE` | `/api/v1/schedules/{scheduleId}` | `USER`, `ADMIN` | Owner or `ADMIN` | Deactivate/delete a recurring schedule (existing spawned jobs remain for audit). |
-| **Executions** | `GET` | `/api/v1/jobs/{jobId}/executions` | `USER`, `ADMIN` | Parent job owner or `ADMIN` | List immutable execution attempts for a job. |
+| **Executions** | `GET` | `/api/v1/jobs/{jobId}/executions` | `USER`, `ADMIN` | Parent job owner or `ADMIN` | Paginated execution attempts for a job (`attemptNumber DESC`). |
 | **Logs** | `GET` | `/api/v1/executions/{executionId}/logs` | `USER`, `ADMIN` | Parent job owner or `ADMIN` | Cursor-paginated redacted logs for an execution. |
 | **Dashboard** | `GET` | `/api/v1/dashboard/summary` | `USER`, `ADMIN` | Scoped to `currentUser.id` | User-specific job status counts and active schedule count. |
 | **Admin** | `GET` | `/api/v1/admin/dashboard/summary` | `ADMIN` | Global | System-wide queue depths, job counts, outbox lag, and worker fleet capacity. |
@@ -199,26 +199,67 @@ Cancels a job if `status IN ('PENDING', 'QUEUED', 'RETRY_SCHEDULED')`. Returns `
 
 ### 4.4 Executions, Logs, DLQ & Monitoring
 
-#### `GET /api/v1/jobs/{jobId}/executions`
-Owner or `ADMIN` only. (`leaseToken` is never included.)
+#### `GET /api/v1/jobs/{jobId}/executions?page=0&size=20`
+Parent job owner (`job.createdBy == currentUser.id`) or `ADMIN` only (`403 Forbidden` otherwise; `404 Not Found` if the job does not exist).
+Executions are returned in fixed descending attempt order (`attemptNumber DESC`). Arbitrary client-supplied sorting is not supported.
+Internal fencing and ownership fields (`leaseToken`, `leaseEpoch`, and internal database-only fields) are never exposed.
+
+**Query Parameters:**
+- `page`: Zero-based page index (`default = 0`, `min = 0`). Values `< 0` return `400 Bad Request` (RFC 7807 `ProblemDetail`).
+- `size`: Page size (`default = 20`, `min = 1`, `max = 100`). Values `< 1` or `> 100` return `400 Bad Request`.
+
+**Response (`200 OK`):**
 ```json
-[
-  {
-    "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-    "jobId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
-    "workerId": "worker-node-1-8f2a",
-    "attemptNumber": 1,
-    "status": "FAILED",
-    "startedAt": "2026-12-08T05:50:01Z",
-    "finishedAt": "2026-12-08T05:50:06Z",
-    "durationMs": 5012,
-    "errorMessage": "HTTP 503 Service Unavailable from target endpoint"
-  }
-]
+{
+  "executions": [
+    {
+      "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "jobId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "workerId": "worker-node-1-8f2a",
+      "attemptNumber": 1,
+      "status": "FAILED",
+      "startedAt": "2026-12-08T05:50:01Z",
+      "finishedAt": "2026-12-08T05:50:06Z",
+      "durationMs": 5012,
+      "errorMessage": "HTTP 503 Service Unavailable from target endpoint",
+      "resultSummary": null
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1,
+  "hasNext": false
+}
 ```
 
 #### `GET /api/v1/executions/{executionId}/logs?afterId=0&limit=100`
-Owner of parent job or `ADMIN` only. Logs are redacted before persistence.
+Parent job owner (`job.createdBy == currentUser.id`) or `ADMIN` only (`403 Forbidden` otherwise; `404 Not Found` if the execution or parent job does not exist).
+Uses keyset cursor pagination ordered by log `id ASC`. Sensitive values are redacted before persistence via `LogRedactor`.
+
+**Query Parameters:**
+- `afterId`: Exclusive lower-bound log ID cursor (`default = 0`, `min = 0`). Negative values (`< 0`) return `400 Bad Request` (RFC 7807 `ProblemDetail`).
+- `limit`: Maximum number of log entries to return (`default = 100`, `min = 1`, `max = 500`). Values `< 1` or `> 500` return `400 Bad Request`.
+
+**Response (`200 OK`):**
+```json
+{
+  "executionId": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "logs": [
+    {
+      "id": 42,
+      "level": "INFO",
+      "message": "Starting execution attempt 1",
+      "metadata": {
+        "attemptNumber": 1
+      },
+      "loggedAt": "2026-12-08T05:50:01Z"
+    }
+  ],
+  "nextCursor": 42
+}
+```
+When no newer logs exist after `afterId`, `logs` is empty and `nextCursor` equals `afterId`.
 
 #### `GET /api/v1/dlq?unresolvedOnly=true&page=0&size=20` (`ADMIN` Only)
 Lists DLQ entries. When `unresolvedOnly=false`, includes historical reprocessed entries (`reprocessedAt != null`).
