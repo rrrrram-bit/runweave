@@ -1,0 +1,79 @@
+package com.runweave.monitoring;
+
+import com.runweave.auth.JwtService;
+import com.runweave.auth.UserRepository;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.http.HttpHeaders;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@Testcontainers
+@SpringBootTest
+@AutoConfigureMockMvc
+@AutoConfigureObservability
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@ActiveProfiles("api")
+class ApiProfileObservabilityIntegrationTest {
+
+    @Container
+    @ServiceConnection
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine");
+
+    @Container
+    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
+
+    @DynamicPropertySource
+    static void props(DynamicPropertyRegistry registry) {
+        registry.add("runweave.jwt.secret", () -> "0123456789abcdef0123456789abcdef");
+        registry.add("spring.data.redis.host", redis::getHost);
+        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+    }
+
+    @Autowired private MockMvc mockMvc;
+    @Autowired private JwtService jwtService;
+    @Autowired private UserRepository userRepository;
+    @Autowired private JdbcTemplate jdbcTemplate;
+
+    private ObservabilitySecurityAssertions.Tokens tokens;
+
+    @BeforeEach
+    void setUp() {
+        jdbcTemplate.execute("DELETE FROM users");
+        tokens = ObservabilitySecurityAssertions.seedUsersAndTokens(userRepository, jwtService, "api-profile");
+    }
+
+    @Test
+    void enforcesApiJwtAndActuatorSecurityUnderApiProfile() throws Exception {
+        ObservabilitySecurityAssertions.assertActuatorSecurity(mockMvc, tokens);
+
+        // Existing JWT-based API security remains active
+        mockMvc.perform(get("/api/v1/jobs"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/jobs")
+                        .header(HttpHeaders.AUTHORIZATION, tokens.userToken()))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/admin/outbox")
+                        .header(HttpHeaders.AUTHORIZATION, tokens.userToken()))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/admin/outbox")
+                        .header(HttpHeaders.AUTHORIZATION, tokens.adminToken()))
+                .andExpect(status().isOk());
+    }
+}

@@ -545,6 +545,43 @@ Manually transitions an eligible `FAILED` outbox event back to `PENDING` for asy
 
 ---
 
+### 4.8 Observability & Actuator Endpoints
+
+| Endpoint | Access | Notes |
+| :--- | :--- | :--- |
+| `GET /actuator/health` | Public (`permitAll`) | Returns `status` (`UP`/`DOWN`). Component details (`db`, `redis`) are visible only when authenticated as `ADMIN`. |
+| `GET /actuator/health/liveness` | Public (`permitAll`) | Kubernetes liveness probe (no internal component details exposed). |
+| `GET /actuator/health/readiness` | Public (`permitAll`) | Kubernetes readiness probe (no internal component details exposed). |
+| `GET /actuator/info` | Public (`permitAll`) | Safe Maven `build-info` metadata (`artifact`, `name`, `version`, `time`, `group`). No environment variables or secrets. |
+| `GET /actuator/metrics` | `ADMIN` Only | Micrometer metric catalog (`401` unauthenticated, `403` for `USER`). |
+| `GET /actuator/prometheus` | `ADMIN` Only | Prometheus scrape endpoint (`401` unauthenticated, `403` for `USER`). |
+
+**Custom RunWeave Micrometer Metrics:**
+
+| Metric Name | Type | Tags | Semantics |
+| :--- | :--- | :--- | :--- |
+| `runweave.outbox.events` | Gauge | `status` (`PENDING`, `PROCESSING`, `PUBLISHED`, `FAILED`) | Read-only PostgreSQL count of outbox events per status. |
+| `runweave.outbox.oldest.pending.age` | Gauge (`seconds`) | — | Age in whole seconds of the oldest `PENDING` outbox event using `clock_timestamp()` (`0` when none). |
+| `runweave.outbox.dispatch.failures` | Counter | — | Incremented once per failed `OutboxDispatcher` publish attempt after `markFailedAttempt` updates the claimed row (`updated > 0`). |
+| `runweave.dlq.unresolved` | Gauge | — | Count of unresolved `dead_letter_jobs` (`reprocessed_at IS NULL`). |
+| `runweave.worker.capacity.available` | Gauge | — | Spare concurrency slots (`SUM(GREATEST(max_concurrency - active_jobs, 0))`) across `ACTIVE` workers only. |
+| `runweave.worker.active.jobs` | Gauge | — | Total `active_jobs` assignments across `ACTIVE`, `DRAINING`, and `OFFLINE` workers. |
+
+**Security Across Runtime Profiles:**
+- `api` and `all` profiles enforce Actuator and REST API RBAC through `SecurityConfig`.
+- Standalone `scheduler` and `worker` profiles default to `spring.main.web-application-type: none`; when management HTTP endpoints are enabled (`SPRING_MAIN_WEB_APPLICATION_TYPE=servlet`), `ManagementSecurityConfig` enforces stateless JWT security (using `RUNWEAVE_JWT_SECRET`): `/actuator/health`, `/actuator/health/**`, and `/actuator/info` are public, `/actuator/**` requires `ADMIN`, and all unmatched routes are denied (`denyAll()`).
+
+**Metric Cardinality & Prometheus Query Guidance:**
+- All metric tags are strictly bounded (`application` and `OutboxStatus` enum `status`) and contain no per-user, per-job, per-worker, or sensitive identifiers (`jobId`, `executionId`, `workerId`, `userId`, `email`, payloads, or tokens).
+- Outbox, DLQ, and worker aggregate gauges (`runweave.outbox.events`, `runweave.outbox.oldest.pending.age`, `runweave.dlq.unresolved`, `runweave.worker.capacity.available`, `runweave.worker.active.jobs`) are cluster-wide PostgreSQL readings repeated by each runtime instance that registers them. **Do not `sum()` duplicate global gauge readings across targets**; deduplicate with `max by (application)` (or `max by (application, status)` for `runweave_outbox_events`), e.g.:
+  - `max by (application, status) (runweave_outbox_events)`
+  - `max by (application) (runweave_dlq_unresolved)`
+  - `max by (application) (runweave_worker_capacity_available)`
+- `runweave.outbox.dispatch.failures` is an event counter recorded by `scheduler` (and `all`) instances and **should be summed across scheduler targets**, e.g.:
+  - `sum by (application) (rate(runweave_outbox_dispatch_failures_total[5m]))`
+
+---
+
 ## 5. Standard Error Responses (RFC 7807)
 
 ```json
