@@ -17,6 +17,17 @@ public interface WorkerRepository extends JpaRepository<Worker, String> {
     @Query(value = "SELECT clock_timestamp()", nativeQuery = true)
     Instant currentDatabaseTimestamp();
 
+    @Query("""
+            SELECT w.status,
+                   COUNT(w),
+                   COALESCE(SUM(w.maxConcurrency), 0),
+                   COALESCE(SUM(w.activeJobs), 0),
+                   COALESCE(SUM(CASE WHEN w.maxConcurrency > w.activeJobs THEN w.maxConcurrency - w.activeJobs ELSE 0 END), 0)
+            FROM Worker w
+            GROUP BY w.status
+            """)
+    java.util.List<Object[]> summarizeFleetByStatus();
+
     @Query(value = "SELECT * FROM workers WHERE id = :id FOR UPDATE", nativeQuery = true)
     Optional<Worker> lockById(@Param("id") String id);
 

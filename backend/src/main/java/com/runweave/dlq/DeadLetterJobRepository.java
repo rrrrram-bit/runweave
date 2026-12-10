@@ -9,4 +9,5 @@ import java.util.UUID;
 public interface DeadLetterJobRepository extends JpaRepository<DeadLetterJob, UUID> {
     Optional<DeadLetterJob> findByJobIdAndReprocessedAtIsNull(UUID jobId);
     List<DeadLetterJob> findByJobIdOrderByFailedAtDesc(UUID jobId);
+    long countByReprocessedAtIsNull();
 }

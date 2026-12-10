@@ -295,8 +295,75 @@ Returns metrics strictly for `currentUser.id`:
 }
 ```
 
+#### `GET /api/v1/dashboard/summary`
+Returns dashboard metrics scoped strictly to the authenticated user (`job.createdBy == currentUser.id` / `schedule.createdBy == currentUser.id`).
+Never accepts a `userId` query parameter and never exposes global worker, outbox, DLQ, or other users' metrics (even for `ADMIN`).
+All `JobStatus` enum keys are always present (defaulting to `0`).
+
+**Response (`200 OK`):**
+```json
+{
+  "totalJobs": 12,
+  "jobCountsByStatus": {
+    "PENDING": 1,
+    "QUEUED": 2,
+    "RUNNING": 1,
+    "RETRY_SCHEDULED": 0,
+    "COMPLETED": 7,
+    "DEAD_LETTER": 1,
+    "CANCELLED": 0
+  },
+  "activeSchedules": 2,
+  "totalSchedules": 3
+}
+```
+
 #### `GET /api/v1/admin/dashboard/summary` (`ADMIN` Only — System-Wide)
-Returns global queue depths from Redis, cluster-wide job counts, failed outbox count, and worker fleet utilization.
+Protected by both URL-level (`/api/v1/admin/**`) and method-level (`@PreAuthorize("hasRole('ADMIN')")`) `ADMIN` authorization (`401` unauthenticated, `403` for `USER`).
+Returns authoritative PostgreSQL aggregates for global jobs, active schedules, worker fleet capacity, outbox backlog, and unresolved DLQ count:
+
+- **Worker Capacity Semantics:**
+  - `activeWorkerCapacity`, `activeWorkerJobs`, and `availableCapacity = SUM(GREATEST(maxConcurrency - activeJobs, 0))` are computed across `ACTIVE` workers only.
+  - `DRAINING` and `OFFLINE` workers never contribute to `availableCapacity` for new claims; their active execution counts are reported separately via `drainingWorkerJobs` and `offlineWorkerJobs`.
+- **Outbox Age Semantics:**
+  - `oldestPendingAgeSeconds` is calculated from the oldest `PENDING` outbox row (`ORDER BY created_at ASC LIMIT 1`) against PostgreSQL `clock_timestamp()`, clamped at `>= 0`, and returns `0` when no `PENDING` events exist.
+
+**Response (`200 OK`):**
+```json
+{
+  "totalJobs": 42,
+  "jobCountsByStatus": {
+    "PENDING": 2,
+    "QUEUED": 5,
+    "RUNNING": 3,
+    "RETRY_SCHEDULED": 1,
+    "COMPLETED": 28,
+    "DEAD_LETTER": 2,
+    "CANCELLED": 1
+  },
+  "activeSchedules": 6,
+  "workers": {
+    "activeWorkers": 2,
+    "drainingWorkers": 1,
+    "offlineWorkers": 1,
+    "activeWorkerCapacity": 100,
+    "activeWorkerJobs": 3,
+    "availableCapacity": 97,
+    "drainingWorkerJobs": 1,
+    "offlineWorkerJobs": 0
+  },
+  "outbox": {
+    "countsByStatus": {
+      "PENDING": 2,
+      "PROCESSING": 1,
+      "PUBLISHED": 38,
+      "FAILED": 1
+    },
+    "oldestPendingAgeSeconds": 4
+  },
+  "unresolvedDlqCount": 2
+}
+```
 
 #### `GET /api/v1/workers?page=0&size=20` (`ADMIN` Only)
 Returns a bounded page of registered workers ordered deterministically by `lastHeartbeatAt DESC, id ASC`.

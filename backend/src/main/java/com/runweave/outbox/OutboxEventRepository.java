@@ -19,6 +19,23 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> 
 
     long countByStatus(OutboxStatus status);
 
+    @Query("SELECT o.status, COUNT(o) FROM OutboxEvent o GROUP BY o.status")
+    List<Object[]> countByStatusGrouped();
+
+    @Query(value = """
+            SELECT COALESCE((
+                SELECT GREATEST(
+                    0,
+                    FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - created_at)))::BIGINT
+                )
+                FROM outbox_events
+                WHERE status = 'PENDING'
+                ORDER BY created_at ASC
+                LIMIT 1
+            ), 0)
+            """, nativeQuery = true)
+    long findOldestPendingAgeSeconds();
+
     @Transactional
     @Query(value = """
             WITH claimed AS (
