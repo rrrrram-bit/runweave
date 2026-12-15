@@ -18,3 +18,4 @@ frontend/.vite/
 Thumbs.db
 *.log
 .env
+*.tsbuildinfo
