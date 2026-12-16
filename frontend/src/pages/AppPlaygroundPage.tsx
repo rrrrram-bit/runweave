@@ -19,6 +19,7 @@ import {
   EmptyState,
   ErrorBanner,
   FormField,
+  JsonPayloadEditor,
   LoadingSpinner,
   StatusBadge,
   useToast,
@@ -26,26 +27,18 @@ import {
 
 type PlaygroundJobType = 'DATA_SYNC' | 'REPORT_GENERATION';
 
-const PAYLOAD_TEMPLATES: Record<PlaygroundJobType, string> = {
-  DATA_SYNC: JSON.stringify(
-    {
-      source: 'orders-db',
-      destination: 'analytics-warehouse',
-      recordCount: 100,
-      batchSize: 50,
-    },
-    null,
-    2,
-  ),
-  REPORT_GENERATION: JSON.stringify(
-    {
-      reportType: 'daily-reconciliation',
-      format: 'PDF',
-      sections: 3,
-    },
-    null,
-    2,
-  ),
+const PAYLOAD_TEMPLATES: Record<PlaygroundJobType, Record<string, unknown>> = {
+  DATA_SYNC: {
+    source: 'orders-db',
+    destination: 'analytics-warehouse',
+    recordCount: 100,
+    batchSize: 50,
+  },
+  REPORT_GENERATION: {
+    reportType: 'daily-reconciliation',
+    format: 'PDF',
+    sections: 3,
+  },
 };
 
 export function AppPlaygroundPage() {
@@ -63,8 +56,13 @@ export function AppPlaygroundPage() {
   const [priority, setPriority] = useState<JobPriority>('HIGH');
   const [maxRetries, setMaxRetries] = useState('3');
   const [timeoutMs, setTimeoutMs] = useState('300000');
-  const [payloadText, setPayloadText] = useState(PAYLOAD_TEMPLATES.DATA_SYNC);
+  const [payload, setPayload] = useState<Record<string, unknown>>(
+    () => PAYLOAD_TEMPLATES.DATA_SYNC,
+  );
   const [payloadDirty, setPayloadDirty] = useState(false);
+  const [payloadValidationError, setPayloadValidationError] = useState<string | null>(null);
+  const [payloadSyncKey, setPayloadSyncKey] = useState(0);
+  const [showPayloadValidation, setShowPayloadValidation] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<unknown>(null);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
@@ -133,8 +131,27 @@ export function AppPlaygroundPage() {
   const handleJobTypeChange = (nextType: PlaygroundJobType) => {
     setJobType(nextType);
     if (!payloadDirty) {
-      setPayloadText(PAYLOAD_TEMPLATES[nextType]);
+      setPayload(PAYLOAD_TEMPLATES[nextType]);
+      setPayloadValidationError(null);
+      setPayloadSyncKey((k) => k + 1);
+      setShowPayloadValidation(false);
     }
+  };
+
+  const handleResetTemplate = () => {
+    setPayload(PAYLOAD_TEMPLATES[jobType]);
+    setPayloadDirty(false);
+    setPayloadValidationError(null);
+    setPayloadSyncKey((k) => k + 1);
+    setShowPayloadValidation(false);
+    setFieldErrors((prev) => {
+      if (!prev.payload) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next.payload;
+      return next;
+    });
   };
 
   const handleSubmit = (event: React.FormEvent) => {
@@ -160,16 +177,9 @@ export function AppPlaygroundPage() {
       errors.timeoutMs = 'Must be an integer between 1000 and 3600000 ms';
     }
 
-    let parsedPayload: Record<string, unknown> = {};
-    try {
-      const parsed: unknown = JSON.parse(payloadText);
-      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        errors.payload = 'Payload must be a JSON object';
-      } else {
-        parsedPayload = parsed as Record<string, unknown>;
-      }
-    } catch {
-      errors.payload = 'Payload must be valid JSON';
+    if (payloadValidationError) {
+      errors.payload = payloadValidationError;
+      setShowPayloadValidation(true);
     }
 
     if (Object.keys(errors).length > 0) {
@@ -184,7 +194,7 @@ export function AppPlaygroundPage() {
       scheduleType: 'IMMEDIATE',
       maxRetries: parsedMaxRetries,
       timeoutMs: parsedTimeout,
-      payload: parsedPayload,
+      payload,
     };
 
     const fingerprint = JSON.stringify(requestBody);
@@ -370,44 +380,30 @@ export function AppPlaygroundPage() {
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label
-                    htmlFor={payloadId}
-                    className="block text-xs font-medium text-text-secondary"
-                  >
-                    Payload (JSON Object)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPayloadText(PAYLOAD_TEMPLATES[jobType]);
-                      setPayloadDirty(false);
-                    }}
-                    className="font-mono text-[11px] text-accent-primary hover:underline cursor-pointer"
-                  >
-                    Reset template
-                  </button>
-                </div>
-                <textarea
-                  id={payloadId}
-                  rows={5}
-                  value={payloadText}
-                  onChange={(e) => {
-                    setPayloadText(e.target.value);
-                    setPayloadDirty(true);
-                  }}
-                  aria-invalid={Boolean(fieldErrors.payload)}
-                  className={`w-full rounded border bg-canvas p-2.5 font-mono text-xs text-text-primary ${
-                    fieldErrors.payload ? 'border-status-danger' : 'border-border-subtle'
-                  }`}
-                />
-                {fieldErrors.payload && (
-                  <p role="alert" className="text-xs text-status-danger">
-                    {fieldErrors.payload}
-                  </p>
-                )}
-              </div>
+              <JsonPayloadEditor
+                id={payloadId}
+                value={payload}
+                syncKey={payloadSyncKey}
+                onChange={(nextValue, validationError) => {
+                  setPayload(nextValue);
+                  setPayloadDirty(true);
+                  setPayloadValidationError(validationError);
+                  if (!validationError) {
+                    setFieldErrors((prev) => {
+                      if (!prev.payload) {
+                        return prev;
+                      }
+                      const next = { ...prev };
+                      delete next.payload;
+                      return next;
+                    });
+                  }
+                }}
+                onResetTemplate={handleResetTemplate}
+                error={fieldErrors.payload}
+                showValidationErrors={showPayloadValidation}
+                disabled={submitMutation.isPending}
+              />
 
               <Button
                 type="submit"

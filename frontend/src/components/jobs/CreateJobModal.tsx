@@ -3,37 +3,25 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ApiProblemError } from '../../api/client';
 import { createJob, jobKeys } from '../../api/jobs';
 import type { CreateJobRequest, JobPriority, JobType } from '../../api/types';
-import { Button, ErrorBanner, FormField, Modal, useToast } from '../ui';
+import { Button, ErrorBanner, FormField, JsonPayloadEditor, Modal, useToast } from '../ui';
 
-const PAYLOAD_TEMPLATES: Record<JobType, string> = {
-  HTTP_WEBHOOK: JSON.stringify(
-    {
-      url: 'https://example.com/webhooks/runweave',
-      method: 'POST',
-      body: { event: 'order.created' },
-    },
-    null,
-    2,
-  ),
-  DATA_SYNC: JSON.stringify(
-    {
-      source: 'orders-db',
-      destination: 'analytics-warehouse',
-      recordCount: 250,
-      batchSize: 100,
-    },
-    null,
-    2,
-  ),
-  REPORT_GENERATION: JSON.stringify(
-    {
-      reportType: 'daily-reconciliation',
-      format: 'PDF',
-      sections: 3,
-    },
-    null,
-    2,
-  ),
+const PAYLOAD_TEMPLATES: Record<JobType, Record<string, unknown>> = {
+  HTTP_WEBHOOK: {
+    url: 'https://example.com/webhooks/runweave',
+    method: 'POST',
+    body: { event: 'order.created' },
+  },
+  DATA_SYNC: {
+    source: 'orders-db',
+    destination: 'analytics-warehouse',
+    recordCount: 250,
+    batchSize: 100,
+  },
+  REPORT_GENERATION: {
+    reportType: 'daily-reconciliation',
+    format: 'PDF',
+    sections: 3,
+  },
 };
 
 type CreateScheduleChoice = 'IMMEDIATE' | 'DELAYED';
@@ -61,8 +49,13 @@ export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
   const [initialBackoffMs, setInitialBackoffMs] = useState('5000');
   const [backoffMultiplier, setBackoffMultiplier] = useState('2.0');
   const [timeoutMs, setTimeoutMs] = useState('300000');
-  const [payloadText, setPayloadText] = useState(PAYLOAD_TEMPLATES.DATA_SYNC);
+  const [payload, setPayload] = useState<Record<string, unknown>>(
+    () => PAYLOAD_TEMPLATES.DATA_SYNC,
+  );
   const [payloadDirty, setPayloadDirty] = useState(false);
+  const [payloadValidationError, setPayloadValidationError] = useState<string | null>(null);
+  const [payloadSyncKey, setPayloadSyncKey] = useState(0);
+  const [showPayloadValidation, setShowPayloadValidation] = useState(false);
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [topError, setTopError] = useState<unknown>(null);
@@ -79,8 +72,11 @@ export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
     setInitialBackoffMs('5000');
     setBackoffMultiplier('2.0');
     setTimeoutMs('300000');
-    setPayloadText(PAYLOAD_TEMPLATES.DATA_SYNC);
+    setPayload(PAYLOAD_TEMPLATES.DATA_SYNC);
     setPayloadDirty(false);
+    setPayloadValidationError(null);
+    setPayloadSyncKey((k) => k + 1);
+    setShowPayloadValidation(false);
     setFieldErrors({});
     setTopError(null);
     idempotencyRef.current = null;
@@ -122,8 +118,27 @@ export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
   const handleJobTypeChange = (nextType: JobType) => {
     setJobType(nextType);
     if (!payloadDirty) {
-      setPayloadText(PAYLOAD_TEMPLATES[nextType]);
+      setPayload(PAYLOAD_TEMPLATES[nextType]);
+      setPayloadValidationError(null);
+      setPayloadSyncKey((k) => k + 1);
+      setShowPayloadValidation(false);
     }
+  };
+
+  const handleResetTemplate = () => {
+    setPayload(PAYLOAD_TEMPLATES[jobType]);
+    setPayloadDirty(false);
+    setPayloadValidationError(null);
+    setPayloadSyncKey((k) => k + 1);
+    setShowPayloadValidation(false);
+    setFieldErrors((prev) => {
+      if (!prev.payload) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next.payload;
+      return next;
+    });
   };
 
   const handleClose = () => {
@@ -184,16 +199,9 @@ export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
       errors.timeoutMs = 'Must be an integer between 1000 and 3600000 ms';
     }
 
-    let parsedPayload: Record<string, unknown> = {};
-    try {
-      const parsed: unknown = JSON.parse(payloadText);
-      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        errors.payload = 'Payload must be a JSON object';
-      } else {
-        parsedPayload = parsed as Record<string, unknown>;
-      }
-    } catch {
-      errors.payload = 'Payload must be valid JSON';
+    if (payloadValidationError) {
+      errors.payload = payloadValidationError;
+      setShowPayloadValidation(true);
     }
 
     if (Object.keys(errors).length > 0) {
@@ -211,7 +219,7 @@ export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
       initialBackoffMs: parsedBackoff,
       backoffMultiplier: parsedMultiplier,
       timeoutMs: parsedTimeout,
-      payload: parsedPayload,
+      payload,
     };
 
     const fingerprint = JSON.stringify(requestBody);
@@ -231,6 +239,7 @@ export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
   return (
     <Modal
       open={open}
+      size="lg"
       title="Create Job"
       description="Submit an immediate or delayed job via the transactional outbox."
       onClose={handleClose}
@@ -374,41 +383,30 @@ export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
           />
         </div>
 
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <label htmlFor={payloadId} className="block text-xs font-medium text-text-secondary">
-              Payload (JSON Object)
-            </label>
-            <button
-              type="button"
-              onClick={() => {
-                setPayloadText(PAYLOAD_TEMPLATES[jobType]);
-                setPayloadDirty(false);
-              }}
-              className="font-mono text-[11px] text-accent-primary hover:underline cursor-pointer"
-            >
-              Reset template
-            </button>
-          </div>
-          <textarea
-            id={payloadId}
-            rows={6}
-            value={payloadText}
-            onChange={(e) => {
-              setPayloadText(e.target.value);
-              setPayloadDirty(true);
-            }}
-            aria-invalid={Boolean(fieldErrors.payload)}
-            className={`w-full rounded border bg-canvas p-2.5 font-mono text-xs text-text-primary ${
-              fieldErrors.payload ? 'border-status-danger' : 'border-border-subtle'
-            }`}
-          />
-          {fieldErrors.payload && (
-            <p role="alert" className="text-xs text-status-danger">
-              {fieldErrors.payload}
-            </p>
-          )}
-        </div>
+        <JsonPayloadEditor
+          id={payloadId}
+          value={payload}
+          syncKey={payloadSyncKey}
+          onChange={(nextValue, validationError) => {
+            setPayload(nextValue);
+            setPayloadDirty(true);
+            setPayloadValidationError(validationError);
+            if (!validationError) {
+              setFieldErrors((prev) => {
+                if (!prev.payload) {
+                  return prev;
+                }
+                const next = { ...prev };
+                delete next.payload;
+                return next;
+              });
+            }
+          }}
+          onResetTemplate={handleResetTemplate}
+          error={fieldErrors.payload}
+          showValidationErrors={showPayloadValidation}
+          disabled={mutation.isPending}
+        />
       </form>
     </Modal>
   );
