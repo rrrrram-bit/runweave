@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router-dom';
@@ -59,8 +59,39 @@ function renderJobsWithCreate() {
 }
 
 describe('Create Job Modal', () => {
-  it('1, 2, 3, 4 & 5. validates name, >200 char name, invalid JSON, non-object JSON, and past DELAYED timestamp', async () => {
+  it('1, 2, 3, 4 & 5. validates name, >200 char name, empty/duplicate payload keys, invalid number, blocks POST, and submits once fixed', async () => {
     const user = userEvent.setup();
+    const postSpy = vi.fn();
+    let capturedBody: CreateJobRequest | null = null;
+
+    server.use(
+      http.post('/api/v1/jobs', async ({ request }) => {
+        postSpy();
+        capturedBody = (await request.json()) as CreateJobRequest;
+        return HttpResponse.json(
+          {
+            id: 'fixed-job-id',
+            scheduleId: null,
+            name: capturedBody.name,
+            jobType: capturedBody.jobType,
+            priority: capturedBody.priority ?? 'NORMAL',
+            status: 'QUEUED',
+            scheduleType: 'IMMEDIATE',
+            scheduledAt: null,
+            nextRunAt: null,
+            maxRetries: 3,
+            retryCount: 0,
+            timeoutMs: 300000,
+            idempotencyKey: null,
+            payload: capturedBody.payload ?? {},
+            createdAt: '2026-12-10T10:00:00Z',
+            updatedAt: '2026-12-10T10:00:00Z',
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
     renderJobsWithCreate();
 
     await user.click(await screen.findByRole('button', { name: /create job/i }));
@@ -68,6 +99,7 @@ describe('Create Job Modal', () => {
     // 1. Missing name
     await user.click(screen.getByRole('button', { name: /submit job/i }));
     expect(await screen.findByText('Job name is required')).toBeInTheDocument();
+    expect(postSpy).not.toHaveBeenCalled();
 
     // 2. Name > 200 chars (bypass maxLength attribute by typing or pasting; test via value > 200)
     const nameInput = screen.getByLabelText(/job name/i) as HTMLInputElement;
@@ -77,35 +109,150 @@ describe('Create Job Modal', () => {
     await user.paste('a'.repeat(201));
     await user.click(screen.getByRole('button', { name: /submit job/i }));
     expect(await screen.findByText('Job name must not exceed 200 characters')).toBeInTheDocument();
+    expect(postSpy).not.toHaveBeenCalled();
 
     await user.clear(nameInput);
     await user.type(nameInput, 'valid-job');
 
-    // 3. Invalid JSON
-    const payloadInput = screen.getByLabelText(/payload/i);
-    await user.clear(payloadInput);
-    await user.click(payloadInput);
-    await user.paste('{not-json');
+    // 3. Empty key validation in JsonPayloadEditor blocks submission
+    await user.click(screen.getByRole('button', { name: /add parameter/i }));
     await user.click(screen.getByRole('button', { name: /submit job/i }));
-    expect(await screen.findByText('Payload must be valid JSON')).toBeInTheDocument();
+    expect(await screen.findByText('Key cannot be empty')).toBeInTheDocument();
+    expect(screen.getByText(/payload has validation errors: key cannot be empty/i)).toBeInTheDocument();
+    expect(postSpy).not.toHaveBeenCalled();
 
-    // 4. Non-object JSON (array)
-    await user.clear(payloadInput);
-    await user.click(payloadInput);
-    await user.paste('[1, 2, 3]');
+    // 4. Duplicate key validation blocks submission
+    const newKeyInput = screen.getByLabelText('Key for row 5');
+    await user.type(newKeyInput, 'source');
     await user.click(screen.getByRole('button', { name: /submit job/i }));
-    expect(await screen.findByText('Payload must be a JSON object')).toBeInTheDocument();
+    expect(await screen.findAllByText('Duplicate key "source"')).toHaveLength(2);
+    expect(postSpy).not.toHaveBeenCalled();
 
-    // 5. Past DELAYED timestamp
-    await user.clear(payloadInput);
-    await user.click(payloadInput);
-    await user.paste('{"source":"a","destination":"b"}');
+    // Delete duplicate row and enter invalid number -> blocks submission
+    const duplicateDeleteButtons = screen.getAllByRole('button', { name: /delete source/i });
+    expect(duplicateDeleteButtons).toHaveLength(2);
+    await user.click(duplicateDeleteButtons[1]!);
+    const recordCountInput = screen.getByLabelText('Value for recordCount');
+    await user.clear(recordCountInput);
+    await user.type(recordCountInput, 'abc');
+    await user.click(screen.getByRole('button', { name: /submit job/i }));
+    expect(await screen.findByText('Invalid number value for "recordCount"')).toBeInTheDocument();
+    expect(postSpy).not.toHaveBeenCalled();
+
+    // 5. Past DELAYED timestamp blocks submission even when payload is fixed
+    await user.clear(recordCountInput);
+    await user.type(recordCountInput, '512');
     await user.selectOptions(screen.getByLabelText(/schedule type/i), 'DELAYED');
     await user.type(screen.getByLabelText(/scheduled at/i), '2020-01-01T10:00');
     await user.click(screen.getByRole('button', { name: /submit job/i }));
     expect(
       await screen.findByText('Scheduled time must be strictly in the future'),
     ).toBeInTheDocument();
+    expect(postSpy).not.toHaveBeenCalled();
+
+    // Correct schedule back to IMMEDIATE and verify submission sends the corrected latest payload
+    await user.selectOptions(screen.getByLabelText(/schedule type/i), 'IMMEDIATE');
+    await user.click(screen.getByRole('button', { name: /submit job/i }));
+    expect(await screen.findByText('Job created')).toBeInTheDocument();
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(capturedBody).toMatchObject({
+      name: 'valid-job',
+      payload: {
+        source: 'orders-db',
+        destination: 'analytics-warehouse',
+        recordCount: 512,
+        batchSize: 100,
+      },
+    });
+  });
+
+  it('switches job-type templates, supports Reset template, nested objects/arrays, and submits structured payload object', async () => {
+    const user = userEvent.setup();
+    let capturedBody: CreateJobRequest | null = null;
+
+    server.use(
+      http.post('/api/v1/jobs', async ({ request }) => {
+        capturedBody = (await request.json()) as CreateJobRequest;
+        return HttpResponse.json(
+          {
+            id: 'webhook-job-id',
+            scheduleId: null,
+            name: capturedBody.name,
+            jobType: capturedBody.jobType,
+            priority: 'NORMAL',
+            status: 'QUEUED',
+            scheduleType: 'IMMEDIATE',
+            scheduledAt: null,
+            nextRunAt: null,
+            maxRetries: 3,
+            retryCount: 0,
+            timeoutMs: 300000,
+            idempotencyKey: null,
+            payload: capturedBody.payload ?? {},
+            createdAt: '2026-12-10T10:00:00Z',
+            updatedAt: '2026-12-10T10:00:00Z',
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
+    renderJobsWithCreate();
+    await user.click(await screen.findByRole('button', { name: /create job/i }));
+    const dialog = screen.getByRole('dialog');
+    await user.type(within(dialog).getByLabelText(/job name/i), 'webhook-dispatch');
+
+    // Switch to REPORT_GENERATION while clean -> loads report template
+    await user.selectOptions(within(dialog).getByLabelText(/job type/i), 'REPORT_GENERATION');
+    expect(within(dialog).getByLabelText('Value for reportType')).toHaveValue(
+      'daily-reconciliation',
+    );
+
+    // Switch to HTTP_WEBHOOK while clean -> loads webhook template including nested body.event
+    await user.selectOptions(within(dialog).getByLabelText(/job type/i), 'HTTP_WEBHOOK');
+    expect(within(dialog).getByLabelText('Value for url')).toHaveValue(
+      'https://example.com/webhooks/runweave',
+    );
+    expect(within(dialog).getByLabelText('Value for event')).toHaveValue('order.created');
+
+    // Edit nested object value, then switch type -> dirty edits must be preserved
+    await user.clear(within(dialog).getByLabelText('Value for event'));
+    await user.type(within(dialog).getByLabelText('Value for event'), 'invoice.paid');
+    await user.selectOptions(within(dialog).getByLabelText(/job type/i), 'DATA_SYNC');
+    expect(within(dialog).getByLabelText('Value for event')).toHaveValue('invoice.paid');
+
+    // Reset template restores DATA_SYNC defaults
+    await user.click(within(dialog).getByRole('button', { name: /reset template/i }));
+    expect(within(dialog).getByLabelText('Value for source')).toHaveValue('orders-db');
+    expect(within(dialog).getByLabelText('Value for recordCount')).toHaveValue('250');
+
+    // Switch back to HTTP_WEBHOOK after reset, add nested array + boolean, then submit
+    await user.selectOptions(within(dialog).getByLabelText(/job type/i), 'HTTP_WEBHOOK');
+    await user.click(within(dialog).getByRole('button', { name: /add parameter/i }));
+    await user.type(within(dialog).getByLabelText('Key for row 5'), 'retriesEnabled');
+    await user.selectOptions(within(dialog).getByLabelText('Type for retriesEnabled'), 'boolean');
+    await user.selectOptions(within(dialog).getByLabelText('Value for retriesEnabled'), 'true');
+
+    await user.click(within(dialog).getByRole('button', { name: /add parameter/i }));
+    await user.type(within(dialog).getByLabelText('Key for row 6'), 'tags');
+    await user.selectOptions(within(dialog).getByLabelText('Type for tags'), 'array');
+    await user.click(within(dialog).getByRole('button', { name: /add item to tags/i }));
+    await user.type(within(dialog).getByLabelText('Value for tags[0]'), 'urgent');
+
+    await user.click(within(dialog).getByRole('button', { name: /submit job/i }));
+    expect(await screen.findByText('Job created')).toBeInTheDocument();
+
+    expect(capturedBody).toMatchObject({
+      name: 'webhook-dispatch',
+      jobType: 'HTTP_WEBHOOK',
+      payload: {
+        url: 'https://example.com/webhooks/runweave',
+        method: 'POST',
+        body: { event: 'order.created' },
+        retriesEnabled: true,
+        tags: ['urgent'],
+      },
+    });
   });
 
   it('6, 8 & 13. submits valid IMMEDIATE job with Idempotency-Key, invalidates queries, and shows toast', async () => {

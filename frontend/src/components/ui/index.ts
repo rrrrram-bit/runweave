@@ -4,6 +4,7 @@ export { DataTable, type DataTableColumn, type DataTableProps } from './DataTabl
 export { EmptyState, type EmptyStateProps } from './EmptyState';
 export { ErrorBanner, type ErrorBannerProps } from './ErrorBanner';
 export { FormField, type FormFieldProps } from './FormField';
+export { JsonPayloadEditor, type JsonPayloadEditorProps } from './JsonPayloadEditor';
 export { LoadingSpinner, type LoadingSpinnerProps } from './LoadingSpinner';
 export { Modal, type ModalProps } from './Modal';
 export { Pagination, type PaginationProps } from './Pagination';

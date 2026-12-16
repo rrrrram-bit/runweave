@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AppRoutes } from '../App';
 import { REFRESH_TOKEN_STORAGE_KEY } from '../api/client';
 import type {
@@ -152,6 +152,122 @@ describe('Authenticated Playground (/app/playground) and Admin Pages', () => {
     expect(screen.getByText(/Synced 100 rows cleanly/i)).toBeInTheDocument();
   });
 
+  it('supports editing JsonPayloadEditor, template switching, Reset template, validation, and submission on /app/playground', async () => {
+    const user = userEvent.setup();
+    const postSpy = vi.fn();
+    let capturedBody: CreateJobRequest | null = null;
+
+    server.use(
+      http.get('/api/v1/jobs', () =>
+        HttpResponse.json({
+          content: [],
+          number: 0,
+          size: 20,
+          totalElements: 0,
+          totalPages: 0,
+          first: true,
+          last: true,
+          empty: true,
+        }),
+      ),
+      http.get('/api/v1/jobs/job-play-2/executions', () =>
+        HttpResponse.json({
+          executions: [],
+          page: 0,
+          size: 10,
+          totalElements: 0,
+          totalPages: 0,
+          hasNext: false,
+        }),
+      ),
+      http.post('/api/v1/jobs', async ({ request }) => {
+        postSpy();
+        capturedBody = (await request.json()) as CreateJobRequest;
+        return HttpResponse.json(
+          {
+            id: 'job-play-2',
+            scheduleId: null,
+            name: capturedBody.name,
+            jobType: capturedBody.jobType,
+            priority: capturedBody.priority ?? 'HIGH',
+            status: 'QUEUED',
+            scheduleType: 'IMMEDIATE',
+            scheduledAt: null,
+            nextRunAt: null,
+            maxRetries: 3,
+            retryCount: 0,
+            timeoutMs: 300000,
+            idempotencyKey: 'idem-2',
+            payload: capturedBody.payload ?? {},
+            createdAt: '2026-12-15T10:00:00Z',
+            updatedAt: '2026-12-15T10:00:00Z',
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
+    renderAuthenticated(USER_PROFILE, ['/app/playground']);
+
+    // Default DATA_SYNC playground template values
+    expect(await screen.findByLabelText('Value for recordCount')).toHaveValue('100');
+    expect(screen.getByLabelText('Value for batchSize')).toHaveValue('50');
+
+    // Switch to REPORT_GENERATION while clean -> loads report template
+    await user.selectOptions(screen.getByLabelText(/job type/i), 'REPORT_GENERATION');
+    expect(screen.getByLabelText('Value for reportType')).toHaveValue('daily-reconciliation');
+    expect(screen.getByLabelText('Value for sections')).toHaveValue('3');
+
+    // Edit parameter & test Reset template
+    await user.clear(screen.getByLabelText('Value for format'));
+    await user.type(screen.getByLabelText('Value for format'), 'CSV');
+    await user.click(screen.getByRole('button', { name: /reset template/i }));
+    expect(screen.getByLabelText('Value for format')).toHaveValue('PDF');
+
+    // Empty key parameter blocks POST /api/v1/jobs
+    await user.click(screen.getByRole('button', { name: /add parameter/i }));
+    await user.click(screen.getByRole('button', { name: /submit job/i }));
+    expect(await screen.findByText('Key cannot be empty')).toBeInTheDocument();
+    expect(postSpy).not.toHaveBeenCalled();
+
+    // Duplicate key blocks POST /api/v1/jobs
+    await user.type(screen.getByLabelText('Key for row 4'), 'format');
+    await user.click(screen.getByRole('button', { name: /submit job/i }));
+    expect(await screen.findAllByText('Duplicate key "format"')).toHaveLength(2);
+    expect(postSpy).not.toHaveBeenCalled();
+
+    // Fix key to unique null field, enter invalid number in sections -> blocks POST /api/v1/jobs
+    const row4Key = screen.getByLabelText('Key for row 4');
+    await user.clear(row4Key);
+    await user.type(row4Key, 'optionalNote');
+    await user.selectOptions(screen.getByLabelText('Type for optionalNote'), 'null');
+
+    const sectionsInput = screen.getByLabelText('Value for sections');
+    await user.clear(sectionsInput);
+    await user.type(sectionsInput, 'invalid-num');
+    await user.click(screen.getByRole('button', { name: /submit job/i }));
+    expect(await screen.findByText('Invalid number value for "sections"')).toBeInTheDocument();
+    expect(postSpy).not.toHaveBeenCalled();
+
+    // Fix invalid number and submit -> sends the exact corrected latest payload
+    await user.clear(sectionsInput);
+    await user.type(sectionsInput, '7');
+    await user.click(screen.getByRole('button', { name: /submit job/i }));
+    expect(await screen.findByText('Job submitted to backend')).toBeInTheDocument();
+    expect(postSpy).toHaveBeenCalledTimes(1);
+
+    expect(capturedBody).toMatchObject({
+      name: 'playground-sync-job',
+      jobType: 'REPORT_GENERATION',
+      payload: {
+        reportType: 'daily-reconciliation',
+        format: 'PDF',
+        sections: 7,
+        optionalNote: null,
+      },
+    });
+  });
+
   it('renders real Workers, DLQ replay, and Outbox retry for ADMIN', async () => {
     const user = userEvent.setup();
     const worker: WorkerResponse = {
@@ -260,5 +376,46 @@ describe('Authenticated Playground (/app/playground) and Admin Pages', () => {
     expect(await screen.findByText('JOB_CREATED')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /retry/i }));
     expect(await screen.findByText('Outbox event queued for retry')).toBeInTheDocument();
+  });
+
+  it('redirects USER away from /admin/workers to /forbidden and allows ADMIN after login', async () => {
+    const user = userEvent.setup();
+    renderAuthenticated(USER_PROFILE, ['/admin/workers']);
+    expect(await screen.findByText('403 FORBIDDEN')).toBeInTheDocument();
+
+    // Sign out and log back in as ADMIN
+    server.use(
+      http.post('/api/v1/auth/logout', () => new HttpResponse(null, { status: 204 })),
+      http.post('/api/v1/auth/login', () =>
+        HttpResponse.json({
+          accessToken: 'access-admin-new',
+          refreshToken: 'refresh-admin-new',
+          tokenType: 'Bearer',
+          expiresInSeconds: 900,
+          user: ADMIN_PROFILE,
+        }),
+      ),
+      http.get('/api/v1/workers', () =>
+        HttpResponse.json({
+          workers: [],
+          page: 0,
+          size: 20,
+          totalElements: 0,
+          totalPages: 0,
+          hasNext: false,
+        }),
+      ),
+    );
+
+    await user.click(screen.getByRole('link', { name: /return to dashboard/i }));
+    await user.click(await screen.findByRole('button', { name: /sign out/i }));
+
+    await user.type(await screen.findByLabelText(/email/i), ADMIN_PROFILE.email);
+    await user.type(screen.getByLabelText(/password/i), 'secret1234');
+    await user.click(screen.getByRole('button', { name: /sign in/i }));
+
+    await user.click(await screen.findByRole('link', { name: 'Workers' }));
+    expect(await screen.findByRole('heading', { name: 'Workers' })).toBeInTheDocument();
+    expect(screen.queryByText('403 FORBIDDEN')).not.toBeInTheDocument();
   });
 });
