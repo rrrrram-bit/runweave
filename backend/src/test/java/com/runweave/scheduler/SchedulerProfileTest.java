@@ -25,6 +25,7 @@ class SchedulerProfileTest {
                 assertThat(ctx.getBeansOfType(RecurringScheduleGenerator.class)).hasSize(1);
                 assertThat(ctx.getBeansOfType(RedisReconciliationService.class)).hasSize(1);
                 assertThat(ctx.getBeansOfType(LeaseReaperService.class)).hasSize(1);
+                assertThat(ctx.getBeansOfType(WorkerHealthReconciliationService.class)).hasSize(1);
             }
         }
 
@@ -34,6 +35,7 @@ class SchedulerProfileTest {
                 assertThat(ctx.getBeansOfType(RecurringScheduleGenerator.class)).isEmpty();
                 assertThat(ctx.getBeansOfType(RedisReconciliationService.class)).isEmpty();
                 assertThat(ctx.getBeansOfType(LeaseReaperService.class)).isEmpty();
+                assertThat(ctx.getBeansOfType(WorkerHealthReconciliationService.class)).isEmpty();
             }
         }
     }
