@@ -158,10 +158,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(async (payload: LoginRequest): Promise<UserProfileResponse> => {
     const auth = await loginUser(payload);
+    queryClient.clear();
     setAuthTokens(auth.accessToken, auth.refreshToken);
     setUser(auth.user);
     return auth.user;
-  }, []);
+  }, [queryClient]);
 
   const register = useCallback(async (payload: RegisterRequest): Promise<UserProfileResponse> => {
     return registerUser(payload);
