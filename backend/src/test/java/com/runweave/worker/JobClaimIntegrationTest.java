@@ -36,12 +36,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -179,22 +182,54 @@ class JobClaimIntegrationTest {
             results.add(f2.get(10, TimeUnit.SECONDS));
         }
 
-        long claimedCount = results.stream().filter(Optional::isPresent).count();
-        assertThat(claimedCount).isEqualTo(1);
-        assertThat(jobExecutionRepository.findByJobIdOrderByAttemptNumberDesc(job.getId())).hasSize(1);
+        List<ClaimedJob> claimedJobs = results.stream().flatMap(Optional::stream).toList();
+        assertThat(claimedJobs).hasSize(1);
+
+        ClaimedJob winnerClaim = claimedJobs.getFirst();
+        assertThat(winnerClaim.jobId()).isEqualTo(job.getId());
+        assertThat(winnerClaim.workerId()).isIn(w1.getId(), w2.getId());
+
+        String winnerWorkerId = winnerClaim.workerId();
+        String loserWorkerId = winnerWorkerId.equals(w1.getId()) ? w2.getId() : w1.getId();
+
+        List<JobExecution> executions = jobExecutionRepository.findByJobIdOrderByAttemptNumberDesc(job.getId());
+        assertThat(executions).hasSize(1);
+
+        JobExecution execution = executions.getFirst();
+        assertThat(execution.getId()).isEqualTo(winnerClaim.executionId());
+        assertThat(execution.getStatus()).isEqualTo(ExecutionStatus.RUNNING);
+        assertThat(execution.getWorkerId()).isEqualTo(winnerWorkerId);
+
+        Job updatedJob = jobRepository.findById(job.getId()).orElseThrow();
+        assertThat(updatedJob.getStatus()).isEqualTo(JobStatus.RUNNING);
+        assertThat(updatedJob.getActiveExecutionId()).isEqualTo(winnerClaim.executionId());
+        assertThat(updatedJob.getLeaseOwner()).isEqualTo(winnerWorkerId);
+
+        Integer activeExecutionsForJob = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM job_executions WHERE job_id = ? AND status = 'RUNNING'",
+                Integer.class, job.getId());
+        assertThat(activeExecutionsForJob).isEqualTo(1);
+
+        Worker winningWorker = workerRepository.findById(winnerWorkerId).orElseThrow();
+        assertThat(winningWorker.getActiveJobs()).isEqualTo(1);
+
+        Worker losingWorker = workerRepository.findById(loserWorkerId).orElseThrow();
+        assertThat(losingWorker.getActiveJobs()).isEqualTo(0);
     }
 
     @Test
     void twentyConcurrentClaimsAgainstSingleWorkerRespectMaxConcurrencyThree() throws Exception {
         Worker worker = createWorker("claim-test-cap3", WorkerStatus.ACTIVE, 3, 0);
+        List<UUID> createdJobIds = new ArrayList<>(10);
         for (int i = 0; i < 10; i++) {
-            createQueuedJob("batch-job-" + i, JobPriority.NORMAL, 0L);
+            createdJobIds.add(createQueuedJob("batch-job-" + i, JobPriority.NORMAL, 0L).getId());
         }
 
         int threads = 20;
         CountDownLatch ready = new CountDownLatch(threads);
         CountDownLatch start = new CountDownLatch(1);
         List<Future<Optional<ClaimedJob>>> futures = new ArrayList<>(threads);
+        List<ClaimedJob> claimedJobs = new ArrayList<>();
 
         try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
             for (int i = 0; i < threads; i++) {
@@ -207,22 +242,78 @@ class JobClaimIntegrationTest {
             assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
             start.countDown();
 
-            int claimedCount = 0;
             for (Future<Optional<ClaimedJob>> f : futures) {
-                if (f.get(15, TimeUnit.SECONDS).isPresent()) {
-                    claimedCount++;
-                }
+                f.get(15, TimeUnit.SECONDS).ifPresent(claimedJobs::add);
             }
-            assertThat(claimedCount).isEqualTo(3);
+            assertThat(claimedJobs).hasSize(3);
         }
+
+        Set<UUID> claimedJobIds = claimedJobs.stream()
+                .map(ClaimedJob::jobId)
+                .collect(Collectors.toSet());
+        assertThat(claimedJobIds).hasSize(3).isSubsetOf(createdJobIds);
+
+        Set<UUID> claimedExecutionIds = claimedJobs.stream()
+                .map(ClaimedJob::executionId)
+                .collect(Collectors.toSet());
+        assertThat(claimedExecutionIds).hasSize(3);
 
         Worker updatedWorker = workerRepository.findById(worker.getId()).orElseThrow();
         assertThat(updatedWorker.getActiveJobs()).isEqualTo(3);
+        assertThat(updatedWorker.getActiveJobs()).isLessThanOrEqualTo(updatedWorker.getMaxConcurrency());
 
-        Integer runningExecutions = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM job_executions WHERE worker_id = ? AND status = 'RUNNING'",
-                Integer.class, worker.getId());
-        assertThat(runningExecutions).isEqualTo(3);
+        List<JobExecution> workerExecutions = createdJobIds.stream()
+                .flatMap(jobId -> jobExecutionRepository.findByJobIdOrderByAttemptNumberDesc(jobId).stream())
+                .toList();
+        assertThat(workerExecutions).hasSize(3);
+        assertThat(workerExecutions).allSatisfy(exec -> {
+            assertThat(exec.getWorkerId()).isEqualTo(worker.getId());
+            assertThat(exec.getStatus()).isEqualTo(ExecutionStatus.RUNNING);
+        });
+        assertThat(workerExecutions).extracting(JobExecution::getId)
+                .containsExactlyInAnyOrderElementsOf(claimedExecutionIds);
+
+        List<Job> testJobs = jobRepository.findAllById(createdJobIds);
+        List<Job> runningJobs = testJobs.stream()
+                .filter(j -> j.getStatus() == JobStatus.RUNNING)
+                .toList();
+        assertThat(runningJobs).hasSize(3);
+        assertThat(runningJobs).extracting(Job::getId)
+                .containsExactlyInAnyOrderElementsOf(claimedJobIds);
+        assertThat(testJobs).filteredOn(j -> j.getStatus() == JobStatus.QUEUED).hasSize(7);
+
+        Map<UUID, JobExecution> runningExecById = workerExecutions.stream()
+                .collect(Collectors.toMap(JobExecution::getId, Function.identity()));
+        Map<UUID, UUID> claimedExecByJobId = claimedJobs.stream()
+                .collect(Collectors.toMap(ClaimedJob::jobId, ClaimedJob::executionId));
+
+        assertThat(runningJobs).allSatisfy(runningJob -> {
+            assertThat(runningJob.getLeaseOwner()).isEqualTo(worker.getId());
+            assertThat(runningJob.getActiveExecutionId())
+                    .isEqualTo(claimedExecByJobId.get(runningJob.getId()));
+
+            JobExecution activeExecution = runningExecById.get(runningJob.getActiveExecutionId());
+            assertThat(activeExecution).isNotNull();
+            assertThat(activeExecution.getJobId()).isEqualTo(runningJob.getId());
+            assertThat(activeExecution.getStatus()).isEqualTo(ExecutionStatus.RUNNING);
+        });
+
+        String jobPlaceholders = createdJobIds.stream()
+                .map(id -> "?")
+                .collect(Collectors.joining(", "));
+        Integer jobsWithMultipleRunningExecutions = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*) FROM (
+                    SELECT job_id FROM job_executions
+                    WHERE status = 'RUNNING'
+                      AND job_id IN (%s)
+                    GROUP BY job_id
+                    HAVING COUNT(*) > 1
+                ) multi_running
+                """.formatted(jobPlaceholders),
+                Integer.class,
+                createdJobIds.toArray());
+        assertThat(jobsWithMultipleRunningExecutions).isZero();
     }
 
     @Test

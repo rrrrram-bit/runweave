@@ -27,6 +27,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -299,5 +301,72 @@ class OutboxDispatcherIntegrationTest {
         staleDispatcher.processClaimedEvent(staleClaim);
 
         verifyNoInteractions(mockRedis);
+    }
+
+    @Test
+    void redisPublicationIsIdempotentWhenClaimIsLostBeforeAcknowledgement() {
+        UUID jobId = UUID.randomUUID();
+        outboxPublisher.enqueueReady(jobId, JobPriority.HIGH, "JOB_ENQUEUE_READY");
+
+        List<OutboxEvent> oldClaims = outboxEventRepository.claimBatch("dispatcher-old", 30, 10);
+        assertThat(oldClaims).hasSize(1);
+        OutboxEvent oldClaim = oldClaims.getFirst();
+
+        AtomicBoolean firstInvocation = new AtomicBoolean(true);
+        AtomicBoolean firstEnqueueResult = new AtomicBoolean(false);
+        AtomicReference<OutboxEvent> newClaimRef = new AtomicReference<>();
+
+        RedisQueueService claimStealingQueue = new RedisQueueService(redisTemplate) {
+            @Override
+            public boolean atomicEnqueueReady(UUID targetJobId, JobPriority targetPriority) {
+                boolean enqueued = super.atomicEnqueueReady(targetJobId, targetPriority);
+                if (firstInvocation.compareAndSet(true, false)) {
+                    firstEnqueueResult.set(enqueued);
+                    jdbcTemplate.update(
+                            "UPDATE outbox_events SET locked_until = clock_timestamp() - INTERVAL '5 seconds' WHERE id = ?",
+                            oldClaim.getId()
+                    );
+                    int recovered = outboxEventRepository.recoverExpiredProcessing();
+                    assertThat(recovered).isEqualTo(1);
+                    List<OutboxEvent> reclaimed = outboxEventRepository.claimBatch("dispatcher-new", 30, 10);
+                    assertThat(reclaimed).hasSize(1);
+                    newClaimRef.set(reclaimed.getFirst());
+                }
+                return enqueued;
+            }
+        };
+
+        OutboxDispatcher oldDispatcher = new OutboxDispatcher(
+                outboxEventRepository, claimStealingQueue, properties, "dispatcher-old");
+        oldDispatcher.processClaimedEvent(oldClaim);
+
+        assertThat(firstEnqueueResult.get()).isTrue();
+        OutboxEvent newClaim = newClaimRef.get();
+        assertThat(newClaim).isNotNull();
+        assertThat(newClaim.getClaimToken()).isNotEqualTo(oldClaim.getClaimToken());
+
+        // Verify the old dispatcher did not acknowledge the event after losing ownership
+        OutboxEvent afterOldDispatch = outboxEventRepository.findById(oldClaim.getId()).orElseThrow();
+        assertThat(afterOldDispatch.getStatus()).isEqualTo(OutboxStatus.PROCESSING);
+        assertThat(afterOldDispatch.getPublishedAt()).isNull();
+        assertThat(afterOldDispatch.getLockedBy()).isEqualTo("dispatcher-new");
+        assertThat(afterOldDispatch.getClaimToken()).isEqualTo(newClaim.getClaimToken());
+        assertThat(afterOldDispatch.getRetryCount()).isEqualTo(1);
+
+        OutboxDispatcher newDispatcher = new OutboxDispatcher(
+                outboxEventRepository, redisQueueService, properties, "dispatcher-new");
+        newDispatcher.processClaimedEvent(newClaim);
+
+        List<String> highQueue = redisTemplate.opsForList().range(RedisKeys.readyQueue(JobPriority.HIGH), 0, -1);
+        assertThat(highQueue).containsExactly(jobId.toString());
+        assertThat(redisTemplate.opsForSet().isMember(RedisKeys.QUEUED_SET, jobId.toString())).isTrue();
+
+        OutboxEvent finalEvent = outboxEventRepository.findById(oldClaim.getId()).orElseThrow();
+        assertThat(finalEvent.getStatus()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(finalEvent.getPublishedAt()).isNotNull();
+        assertThat(finalEvent.getClaimToken()).isNull();
+        assertThat(finalEvent.getLockedBy()).isNull();
+        assertThat(finalEvent.getLockedUntil()).isNull();
+        assertThat(finalEvent.getRetryCount()).isEqualTo(1);
     }
 }

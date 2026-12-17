@@ -1,5 +1,7 @@
 package com.runweave.worker;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.runweave.auth.JwtService;
 import com.runweave.auth.User;
 import com.runweave.auth.UserRepository;
@@ -12,6 +14,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
@@ -33,6 +36,8 @@ import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -62,6 +67,7 @@ class WorkerMonitoringApiIntegrationTest {
     @Autowired private UserRepository userRepository;
     @Autowired private WorkerRepository workerRepository;
     @Autowired private JdbcTemplate jdbcTemplate;
+    @Autowired private ObjectMapper objectMapper;
 
     private String adminToken;
     private String userToken;
@@ -222,6 +228,72 @@ class WorkerMonitoringApiIntegrationTest {
                 .andExpect(jsonPath("$.status").value("OFFLINE"))
                 .andExpect(jsonPath("$.availableCapacity").value(8))
                 .andExpect(jsonPath("$.heartbeatHealthy").value(false));
+    }
+
+    @Test
+    void promotedUserGetsAdminAccessToWorkersAfterRelogin() throws Exception {
+        String email = "promoted-" + UUID.randomUUID() + "@runweave.io";
+        String password = "StrongPassword123!";
+
+        // 1. Register -> always USER
+        mockMvc.perform(post("/api/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"%s","password":"%s","fullName":"Promoted Operator"}
+                                """.formatted(email, password)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.role").value("USER"));
+
+        // 2. Login as USER -> 403 on /api/v1/workers (also verify loopback Origin header is allowed on login)
+        String userLoginJson = mockMvc.perform(post("/api/v1/auth/login")
+                        .header(HttpHeaders.ORIGIN, "http://127.0.0.1:5173")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"%s","password":"%s"}
+                                """.formatted(email, password)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.user.role").value("USER"))
+                .andReturn().getResponse().getContentAsString();
+
+        JsonNode userLoginNode = objectMapper.readTree(userLoginJson);
+        String userAccess = userLoginNode.get("accessToken").asText();
+        String userRefresh = userLoginNode.get("refreshToken").asText();
+
+        mockMvc.perform(get("/api/v1/workers")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userAccess))
+                .andExpect(status().isForbidden());
+
+        // 3. Promote to ADMIN in PostgreSQL
+        jdbcTemplate.update("UPDATE users SET role = 'ADMIN' WHERE email = ?", email);
+
+        // 4. Logout and log back in -> ADMIN role in response & JWT grants 200 on /api/v1/workers
+        mockMvc.perform(post("/api/v1/auth/logout")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userAccess)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"refreshToken":"%s"}
+                                """.formatted(userRefresh)))
+                .andExpect(status().isNoContent());
+
+        String adminLoginJson = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"%s","password":"%s"}
+                                """.formatted(email, password)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.user.role").value("ADMIN"))
+                .andReturn().getResponse().getContentAsString();
+
+        String adminAccess = objectMapper.readTree(adminLoginJson).get("accessToken").asText();
+        mockMvc.perform(get("/api/v1/workers")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminAccess)
+                        .header("Origin", "http://127.0.0.1:5173"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(
+                        "Access-Control-Allow-Origin",
+                        "http://127.0.0.1:5173"
+                ))
+                .andExpect(jsonPath("$.workers", hasSize(0)));
     }
 
     private User saveUser(String email, Role role) {
