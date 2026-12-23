@@ -12,13 +12,20 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.List;
+import java.util.regex.Pattern;
 
 @Service
 @Profile({"api", "all"})
 public class RateLimiterService {
 
     private static final Logger log = LoggerFactory.getLogger(RateLimiterService.class);
+    private static final Pattern STRICT_IPV4_LITERAL_PATTERN = Pattern.compile(
+            "^(?:0|[1-9]\\d{0,2})(?:\\.(?:0|[1-9]\\d{0,2})){3}$"
+    );
+    private static final Pattern IPV6_LITERAL_CHARS_PATTERN = Pattern.compile("^[0-9a-fA-F:.]+$");
 
     private static final DefaultRedisScript<Long> INCREMENT_WITH_EXPIRY_SCRIPT = new DefaultRedisScript<>("""
             local current = redis.call('INCR', KEYS[1])
@@ -81,11 +88,121 @@ public class RateLimiterService {
 
     public String resolveClientIp(HttpServletRequest request) {
         if (properties.rateLimit().trustForwardedHeaders()) {
+            // Only inspect the rightmost entry appended by the trusted reverse proxy.
+            // Never fall back to earlier client-controlled entries when the rightmost entry is invalid.
             String forwarded = request.getHeader("X-Forwarded-For");
             if (forwarded != null && !forwarded.isBlank()) {
-                return forwarded.split(",")[0].trim();
+                int lastComma = forwarded.lastIndexOf(',');
+                String rightmost = lastComma >= 0 ? forwarded.substring(lastComma + 1) : forwarded;
+                String normalized = normalizeIpLiteral(rightmost);
+                if (normalized != null) {
+                    return normalized;
+                }
+            }
+            String realIp = normalizeIpLiteral(request.getHeader("X-Real-IP"));
+            if (realIp != null) {
+                return realIp;
             }
         }
-        return request.getRemoteAddr() != null ? request.getRemoteAddr() : "unknown";
+        String remoteAddr = normalizeIpLiteral(request.getRemoteAddr());
+        if (remoteAddr != null) {
+            return remoteAddr;
+        }
+        return request.getRemoteAddr() != null && !request.getRemoteAddr().isBlank()
+                ? request.getRemoteAddr().trim()
+                : "unknown";
+    }
+
+    private static String normalizeIpLiteral(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+
+        // Bracketed IPv6 literal with optional :port, e.g. [::1] or [2001:db8::1]:8443
+        if (trimmed.startsWith("[")) {
+            int closeIdx = trimmed.indexOf(']');
+            if (closeIdx <= 1) {
+                return null;
+            }
+            String literal = trimmed.substring(1, closeIdx);
+            String suffix = trimmed.substring(closeIdx + 1);
+            if (!suffix.isEmpty()) {
+                if (!suffix.startsWith(":") || !isValidPort(suffix.substring(1))) {
+                    return null;
+                }
+            }
+            return parseIpv6Literal(literal);
+        }
+
+        if (trimmed.indexOf(']') >= 0 || trimmed.indexOf('%') >= 0) {
+            return null;
+        }
+
+        int firstColon = trimmed.indexOf(':');
+        if (firstColon < 0) {
+            return parseStrictIpv4Literal(trimmed);
+        }
+
+        // Multiple colons -> unbracketed IPv6 (never strip :port from unbracketed IPv6 as it is ambiguous)
+        if (trimmed.indexOf(':', firstColon + 1) >= 0) {
+            return parseIpv6Literal(trimmed);
+        }
+
+        // Single colon -> unambiguous IPv4:port
+        String ipv4Part = trimmed.substring(0, firstColon);
+        String portPart = trimmed.substring(firstColon + 1);
+        if (!isValidPort(portPart)) {
+            return null;
+        }
+        return parseStrictIpv4Literal(ipv4Part);
+    }
+
+    private static boolean isValidPort(String portStr) {
+        if (portStr.isEmpty() || portStr.length() > 5) {
+            return false;
+        }
+        for (int i = 0; i < portStr.length(); i++) {
+            if (!Character.isDigit(portStr.charAt(i))) {
+                return false;
+            }
+        }
+        int port = Integer.parseInt(portStr);
+        return port >= 1 && port <= 65535;
+    }
+
+    private static String parseStrictIpv4Literal(String candidate) {
+        if (!STRICT_IPV4_LITERAL_PATTERN.matcher(candidate).matches()) {
+            return null;
+        }
+        String[] octets = candidate.split("\\.");
+        byte[] bytes = new byte[4];
+        for (int i = 0; i < 4; i++) {
+            int val = Integer.parseInt(octets[i]);
+            if (val < 0 || val > 255) {
+                return null;
+            }
+            bytes[i] = (byte) val;
+        }
+        try {
+            return InetAddress.getByAddress(bytes).getHostAddress();
+        } catch (UnknownHostException ex) {
+            return null;
+        }
+    }
+
+    private static String parseIpv6Literal(String candidate) {
+        if (candidate.indexOf(':') < 0 || candidate.indexOf('%') >= 0
+                || !IPV6_LITERAL_CHARS_PATTERN.matcher(candidate).matches()) {
+            return null;
+        }
+        try {
+            return InetAddress.getByName("[" + candidate + "]").getHostAddress();
+        } catch (UnknownHostException ex) {
+            return null;
+        }
     }
 }

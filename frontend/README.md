@@ -1,6 +1,6 @@
 # RunWeave Frontend
 
-Precision Control Plane UI for RunWeave, built with React 18, TypeScript (strict mode), Vite, React Router v6, TanStack Query v5, and Tailwind CSS v4.
+Precision Control Plane UI for RunWeave, built with React 18, TypeScript (strict mode), Vite, React Router v7, TanStack Query v5, and Tailwind CSS v4.
 
 ## Requirements
 

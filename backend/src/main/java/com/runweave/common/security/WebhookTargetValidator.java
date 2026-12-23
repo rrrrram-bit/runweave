@@ -308,17 +308,79 @@ public class WebhookTargetValidator {
         }
         if (path.isEmpty()) {
             path = "/";
+        } else if (!path.startsWith("/")) {
+            throw new SsrfBlockedException("Malformed path in webhook URL");
         }
-        String authorityHost = ipv6Literal ? "[" + asciiHost + "]" : asciiHost;
-        try {
-            URI base = new URI(scheme, null, authorityHost, port, path, null, null);
-            if (rawQuery == null) {
-                return base;
+        if (path.indexOf('\\') >= 0) {
+            throw new SsrfBlockedException("Malformed path in webhook URL");
+        }
+        validatePercentEscapes(path);
+
+        String canonicalQuery = null;
+        if (rawQuery != null) {
+            if (rawQuery.indexOf('\\') >= 0) {
+                throw new SsrfBlockedException("Malformed query in webhook URL");
             }
-            return URI.create(base.toASCIIString() + "?" + rawQuery);
+            validatePercentEscapes(rawQuery);
+            canonicalQuery = encodeQueryBrackets(rawQuery);
+        }
+
+        String authorityHost = ipv6Literal ? "[" + asciiHost + "]" : asciiHost;
+        StringBuilder assembled = new StringBuilder();
+        assembled.append(scheme).append("://").append(authorityHost).append(':').append(port).append(path);
+        if (canonicalQuery != null) {
+            assembled.append('?').append(canonicalQuery);
+        }
+
+        try {
+            URI uri = new URI(assembled.toString()).parseServerAuthority();
+            if (uri.getRawUserInfo() != null || uri.getRawFragment() != null) {
+                throw new SsrfBlockedException("Malformed webhook URL");
+            }
+            if (!scheme.equals(uri.getScheme()) || uri.getHost() == null || uri.getPort() != port) {
+                throw new SsrfBlockedException("Malformed webhook URL");
+            }
+            return uri;
         } catch (URISyntaxException | IllegalArgumentException ex) {
             throw new SsrfBlockedException("Malformed webhook URL", ex);
         }
+    }
+
+    private static void validatePercentEscapes(String segment) {
+        for (int i = 0; i < segment.length(); i++) {
+            if (segment.charAt(i) == '%') {
+                if (i + 2 >= segment.length()
+                        || !isHexDigit(segment.charAt(i + 1))
+                        || !isHexDigit(segment.charAt(i + 2))) {
+                    throw new SsrfBlockedException("Malformed percent-encoding in webhook URL");
+                }
+                i += 2;
+            }
+        }
+    }
+
+    private static boolean isHexDigit(char c) {
+        return (c >= '0' && c <= '9')
+                || (c >= 'a' && c <= 'f')
+                || (c >= 'A' && c <= 'F');
+    }
+
+    private static String encodeQueryBrackets(String rawQuery) {
+        if (rawQuery.indexOf('[') < 0 && rawQuery.indexOf(']') < 0) {
+            return rawQuery;
+        }
+        StringBuilder sb = new StringBuilder(rawQuery.length() + 8);
+        for (int i = 0; i < rawQuery.length(); i++) {
+            char c = rawQuery.charAt(i);
+            if (c == '[') {
+                sb.append("%5B");
+            } else if (c == ']') {
+                sb.append("%5D");
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     private static int findFirstDelimiter(String value, int startIndex) {

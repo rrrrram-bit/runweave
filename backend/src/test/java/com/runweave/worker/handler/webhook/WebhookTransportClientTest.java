@@ -462,4 +462,47 @@ class WebhookTransportClientTest {
             assertThat(executor.getActiveCount()).isZero();
         }
     }
+
+    @Test
+    void doesNotDrainRemainingBodyAfterResponseOverflow() throws Exception {
+        CountDownLatch releaseServerSocket = new CountDownLatch(1);
+        try (ServerSocket server = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"));
+             WebhookTransportExecutor executor = new WebhookTransportExecutor(2)) {
+            int port = server.getLocalPort();
+            Thread serverThread = new Thread(() -> {
+                try (Socket socket = server.accept()) {
+                    socket.getInputStream().read(new byte[512]);
+                    var out = socket.getOutputStream();
+                    out.write(("HTTP/1.1 200 OK\r\nContent-Length: 100000000\r\n\r\n")
+                            .getBytes(StandardCharsets.US_ASCII));
+                    byte[] chunk = new byte[70_000];
+                    out.write(chunk);
+                    out.flush();
+                    releaseServerSocket.await(10, TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                    // Closed when client aborts overflow connection
+                }
+            }, "overflow-stall-server");
+            serverThread.setDaemon(true);
+            serverThread.start();
+
+            WebhookTransportOptions options = WebhookTransportOptions.defaults();
+            WebhookPayloadParser parser = new WebhookPayloadParser(
+                    new BoundedJsonRequestSerializer(objectMapper), options);
+            WebhookTransportClient client = new WebhookTransportClient(
+                    localFactory(options, port), new WebhookResponseReader(options), executor);
+
+            long startNanos = System.nanoTime();
+            WebhookTransportResponse response = client.execute(
+                    parser.parse(localTarget("/overflow"), Map.of("method", "GET", "timeoutMs", 5_000)),
+                    ExecutionControl.unbounded());
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+
+            assertThat(response.bodyOverflow()).isTrue();
+            assertThat(response.bytesRead()).isEqualTo(65_537L);
+            assertThat(elapsedMs).isLessThan(2_500L);
+        } finally {
+            releaseServerSocket.countDown();
+        }
+    }
 }

@@ -7,6 +7,7 @@ import { AppRoutes, createAppQueryClient } from '../App';
 import {
   ApiProblemError,
   apiRequest,
+  clearAuthTokens,
   getAccessToken,
   getStoredRefreshToken,
   REFRESH_TOKEN_STORAGE_KEY,
@@ -187,6 +188,149 @@ describe('API Client, Single-Flight Refresh & ProblemDetail Errors', () => {
       title: 'Network Error',
       isNetworkError: true,
     });
+  });
+
+  it('26. discards stale in-flight refresh response if auth state changes (logout or user switch)', async () => {
+    setAuthTokens('expired-user-a', 'refresh-user-a');
+    const refreshDeferred = createDeferred<Response>();
+    let refreshStarted = false;
+
+    server.use(
+      http.get('/api/v1/protected-check', () =>
+        HttpResponse.json({ status: 401, detail: 'Expired' }, { status: 401 }),
+      ),
+      http.post('/api/v1/auth/refresh', () => {
+        refreshStarted = true;
+        return refreshDeferred.promise;
+      }),
+    );
+
+    const requestPromise = apiRequest('/v1/protected-check').catch((err) => err);
+    await waitFor(() => expect(refreshStarted).toBe(true));
+
+    // Simulate logout or switching to User B while User A's refresh is still in flight
+    clearAuthTokens();
+    setAuthTokens('access-user-b', 'refresh-user-b');
+
+    refreshDeferred.resolve(
+      HttpResponse.json({
+        accessToken: 'stale-user-a-access',
+        refreshToken: 'stale-user-a-refresh',
+        tokenType: 'Bearer',
+        expiresInSeconds: 900,
+        user: USER_PROFILE,
+      }),
+    );
+
+    await requestPromise;
+    expect(getAccessToken()).toBe('access-user-b');
+    expect(getStoredRefreshToken()).toBe('refresh-user-b');
+  });
+
+  it('27. retries a delayed 401 once using a token refreshed by another concurrent request within the same session', async () => {
+    setAuthTokens('stale-token-1', 'refresh-token-1');
+    let refreshCount = 0;
+    const delayedRequest401Gate = createDeferred<void>();
+    const fastRequestCalls: string[] = [];
+    const slowRequestCalls: string[] = [];
+
+    server.use(
+      http.get('/api/v1/fast-endpoint', ({ request }) => {
+        const auth = request.headers.get('Authorization') ?? '';
+        fastRequestCalls.push(auth);
+        if (auth === 'Bearer refreshed-token-2') {
+          return HttpResponse.json({ endpoint: 'fast' });
+        }
+        return HttpResponse.json({ status: 401, detail: 'Expired' }, { status: 401 });
+      }),
+      http.get('/api/v1/slow-endpoint', async ({ request }) => {
+        const auth = request.headers.get('Authorization') ?? '';
+        slowRequestCalls.push(auth);
+        if (auth === 'Bearer stale-token-1') {
+          // Hold initial 401 until the fast request finishes refreshing and clears refreshInFlight
+          await delayedRequest401Gate.promise;
+          return HttpResponse.json({ status: 401, detail: 'Expired' }, { status: 401 });
+        }
+        if (auth === 'Bearer refreshed-token-2') {
+          return HttpResponse.json({ endpoint: 'slow' });
+        }
+        return HttpResponse.json({ status: 401, detail: 'Still expired' }, { status: 401 });
+      }),
+      http.post('/api/v1/auth/refresh', () => {
+        refreshCount += 1;
+        return HttpResponse.json({
+          accessToken: 'refreshed-token-2',
+          refreshToken: 'refresh-token-2',
+          tokenType: 'Bearer',
+          expiresInSeconds: 900,
+          user: USER_PROFILE,
+        });
+      }),
+    );
+
+    const slowPromise = apiRequest<{ endpoint: string }>('/v1/slow-endpoint');
+    const fastResult = await apiRequest<{ endpoint: string }>('/v1/fast-endpoint');
+    expect(fastResult).toEqual({ endpoint: 'fast' });
+    expect(refreshCount).toBe(1);
+    expect(getAccessToken()).toBe('refreshed-token-2');
+
+    // Now release the delayed 401 from slow-endpoint after refresh has already finished
+    delayedRequest401Gate.resolve();
+    const slowResult = await slowPromise;
+    expect(slowResult).toEqual({ endpoint: 'slow' });
+    expect(refreshCount).toBe(1);
+    expect(fastRequestCalls).toEqual(['Bearer stale-token-1', 'Bearer refreshed-token-2']);
+    expect(slowRequestCalls).toEqual(['Bearer stale-token-1', 'Bearer refreshed-token-2']);
+  });
+
+  it('28. never retries old-user 401 with new-user token after user switch and prevents infinite 401 retry loops', async () => {
+    setAuthTokens('user-a-token', 'user-a-refresh');
+    const userBCalls: string[] = [];
+    const userA401Gate = createDeferred<void>();
+
+    server.use(
+      http.get('/api/v1/user-switched', async ({ request }) => {
+        const auth = request.headers.get('Authorization') ?? '';
+        userBCalls.push(auth);
+        if (auth === 'Bearer user-a-token') {
+          await userA401Gate.promise;
+          return HttpResponse.json({ status: 401, detail: 'User A expired' }, { status: 401 });
+        }
+        return HttpResponse.json({ ok: true });
+      }),
+      http.get('/api/v1/always-401', () =>
+        HttpResponse.json({ status: 401, detail: 'Still unauthorized' }, { status: 401 }),
+      ),
+      http.post('/api/v1/auth/refresh', () =>
+        HttpResponse.json({
+          accessToken: 'refreshed-loop-token',
+          refreshToken: 'refresh-loop-2',
+          tokenType: 'Bearer',
+          expiresInSeconds: 900,
+          user: USER_PROFILE,
+        }),
+      ),
+    );
+
+    const oldUserPromise = apiRequest('/v1/user-switched');
+    // Switch user session while old request is still awaiting response
+    setAuthTokens('user-b-token', 'user-b-refresh');
+    userA401Gate.resolve();
+
+    await expect(oldUserPromise).rejects.toMatchObject({ status: 401 });
+    expect(userBCalls).toEqual(['Bearer user-a-token']);
+    expect(getAccessToken()).toBe('user-b-token');
+
+    // Also verify persistent 401 after retry stops after 1 retry (no infinite loop)
+    let always401Count = 0;
+    server.use(
+      http.get('/api/v1/always-401', () => {
+        always401Count += 1;
+        return HttpResponse.json({ status: 401, detail: 'Revoked' }, { status: 401 });
+      }),
+    );
+    await expect(apiRequest('/v1/always-401')).rejects.toMatchObject({ status: 401 });
+    expect(always401Count).toBe(2);
   });
 });
 

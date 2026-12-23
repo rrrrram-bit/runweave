@@ -2,9 +2,10 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+import { StrictMode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
-import { AppRoutes, createAppQueryClient } from '../App';
+import { App, AppRoutes, createAppQueryClient } from '../App';
 import {
   getAccessToken,
   getStoredRefreshToken,
@@ -13,7 +14,7 @@ import {
 } from '../api/client';
 import { AUTH_BROADCAST_CHANNEL, AuthProvider } from '../auth/AuthContext';
 import { ToastProvider } from '../components/ui';
-import { createDeferred, server, USER_PROFILE } from './mswHandlers';
+import { createDeferred, server, USER_PROFILE, USER_SUMMARY } from './mswHandlers';
 
 function renderApp(initialEntries: string[] = ['/']) {
   const queryClient = createAppQueryClient();
@@ -264,5 +265,84 @@ describe('Authentication, Bootstrap, Logout & Cross-Tab Invalidation', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('21. preserves a single stable QueryClient instance under React.StrictMode across rerenders while clearing cache on user switch', async () => {
+    const user = userEvent.setup();
+    let summaryFetches = 0;
+    let activeTenant = 'user-a';
+
+    window.history.replaceState({}, '', '/login');
+    server.use(
+      http.post('/api/v1/auth/login', async ({ request }) => {
+        const body = (await request.json()) as { email: string };
+        activeTenant = body.email.startsWith('userb') ? 'user-b' : 'user-a';
+        const profile =
+          activeTenant === 'user-b'
+            ? { ...USER_PROFILE, id: 'user-id-2', email: 'userb@runweave.io', fullName: 'User B' }
+            : USER_PROFILE;
+        return HttpResponse.json({
+          accessToken: `access-${activeTenant}`,
+          refreshToken: `refresh-${activeTenant}`,
+          tokenType: 'Bearer',
+          expiresInSeconds: 900,
+          user: profile,
+        });
+      }),
+      http.post('/api/v1/auth/logout', () => new HttpResponse(null, { status: 204 })),
+      http.get('/api/v1/jobs', () =>
+        HttpResponse.json({
+          content: [],
+          number: 0,
+          size: 20,
+          totalElements: 0,
+          totalPages: 0,
+          first: true,
+          last: true,
+          empty: true,
+        }),
+      ),
+      http.get('/api/v1/dashboard/summary', () => {
+        summaryFetches += 1;
+        return HttpResponse.json(
+          activeTenant === 'user-b'
+            ? { ...USER_SUMMARY, totalJobs: 999 }
+            : { ...USER_SUMMARY, totalJobs: 777 },
+        );
+      }),
+    );
+
+    const { rerender } = render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+
+    await user.type(await screen.findByLabelText(/email/i), 'user@runweave.io');
+    await user.type(screen.getByLabelText(/password/i), 'secret1234');
+    await user.click(screen.getByRole('button', { name: /sign in/i }));
+
+    expect(await screen.findByText(/workspace dashboard/i)).toBeInTheDocument();
+    expect(await screen.findByText('777')).toBeInTheDocument();
+    expect(summaryFetches).toBe(1);
+
+    // Re-rendering <App /> inside StrictMode must reuse the same QueryClient (no cache loss or refetch)
+    rerender(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+    expect(screen.getByText('777')).toBeInTheDocument();
+    expect(summaryFetches).toBe(1);
+
+    // Signing out and back in as a different user must clear the shared QueryClient cache cleanly
+    await user.click(screen.getByRole('button', { name: /sign out/i }));
+    await user.type(await screen.findByLabelText(/email/i), 'userb@runweave.io');
+    await user.type(screen.getByLabelText(/password/i), 'secret1234');
+    await user.click(screen.getByRole('button', { name: /sign in/i }));
+
+    expect(await screen.findByText('999')).toBeInTheDocument();
+    expect(screen.queryByText('777')).not.toBeInTheDocument();
+    expect(summaryFetches).toBe(2);
+  }, 15000);
 });
 

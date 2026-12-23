@@ -1,5 +1,6 @@
 package com.runweave.job;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.runweave.auth.AuthenticatedUser;
 import com.runweave.common.domain.JobPriority;
 import com.runweave.common.domain.JobType;
@@ -8,8 +9,11 @@ import com.runweave.common.exception.BadRequestException;
 import com.runweave.common.exception.ForbiddenException;
 import com.runweave.common.exception.ResourceNotFoundException;
 import com.runweave.common.security.SsrfValidator;
+import com.runweave.worker.handler.JobPayloadSupport;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,30 +21,48 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
 public class ScheduleService {
 
+    private static final Set<String> ALLOWED_SCHEDULE_SORT_FIELDS = Set.of(
+            "createdAt", "updatedAt", "name", "priority", "jobType", "nextRunAt", "active"
+    );
+
     private final JobScheduleRepository scheduleRepository;
     private final SsrfValidator ssrfValidator;
+    private final ObjectMapper objectMapper;
 
     public ScheduleService(JobScheduleRepository scheduleRepository, SsrfValidator ssrfValidator) {
+        this(scheduleRepository, ssrfValidator, new ObjectMapper());
+    }
+
+    @Autowired
+    public ScheduleService(
+            JobScheduleRepository scheduleRepository,
+            SsrfValidator ssrfValidator,
+            ObjectMapper objectMapper
+    ) {
         this.scheduleRepository = scheduleRepository;
         this.ssrfValidator = ssrfValidator;
+        this.objectMapper = objectMapper;
     }
 
     @Transactional
     public ScheduleDtos.ScheduleResponse createSchedule(AuthenticatedUser user,
                                                         ScheduleDtos.CreateScheduleRequest req) {
+        if (req.name().indexOf('\0') >= 0) {
+            throw new BadRequestException("Schedule name must not contain null bytes");
+        }
         CronExpression cron = parseCron(req.cronExpression());
         ZoneId zone = parseZone(req.timezone());
 
-        if (req.jobType() == JobType.HTTP_WEBHOOK) {
-            Object urlObj = req.payload() != null ? req.payload().get("url") : null;
-            ssrfValidator.validateAndResolve(urlObj != null ? urlObj.toString() : null);
-        }
+        Map<String, Object> validatedPayload = JobPayloadSupport.validateSubmissionPayload(req.payload(), objectMapper);
+        JobPayloadSupport.validateJobTypePayload(req.jobType(), validatedPayload, ssrfValidator);
 
         ZonedDateTime next = cron.next(ZonedDateTime.now(zone));
         if (next == null) {
@@ -59,26 +81,41 @@ public class ScheduleService {
         schedule.setInitialBackoffMs(req.initialBackoffMs() != null ? req.initialBackoffMs() : 5000L);
         schedule.setBackoffMultiplier(req.backoffMultiplier() != null ? req.backoffMultiplier() : 2.0);
         schedule.setTimeoutMs(req.timeoutMs() != null ? req.timeoutMs() : 300_000L);
-        schedule.setPayload(req.payload() != null ? req.payload() : Map.of());
+        schedule.setPayload(new LinkedHashMap<>(validatedPayload));
         schedule.setActive(true);
         schedule.setNextRunAt(next.toInstant());
 
         schedule = scheduleRepository.save(schedule);
-        return ScheduleDtos.ScheduleResponse.from(schedule);
+        return ScheduleDtos.ScheduleResponse.from(schedule, user);
     }
 
     @Transactional(readOnly = true)
     public Page<ScheduleDtos.ScheduleResponse> listSchedules(AuthenticatedUser user, Pageable pageable) {
+        validateSort(pageable);
         if (user.isAdmin()) {
-            return scheduleRepository.findAll(pageable).map(ScheduleDtos.ScheduleResponse::from);
+            return scheduleRepository.findAll(pageable).map(s -> ScheduleDtos.ScheduleResponse.from(s, user));
         }
-        return scheduleRepository.findByCreatedByOrderByCreatedAtDesc(user.id(), pageable)
-                .map(ScheduleDtos.ScheduleResponse::from);
+        return scheduleRepository.findByCreatedBy(user.id(), pageable)
+                .map(s -> ScheduleDtos.ScheduleResponse.from(s, user));
+    }
+
+    private static void validateSort(Pageable pageable) {
+        if (pageable == null || pageable.getSort().isUnsorted()) {
+            return;
+        }
+        pageable.getSort().forEach(order -> {
+            if (!ALLOWED_SCHEDULE_SORT_FIELDS.contains(order.getProperty())) {
+                throw new BadRequestException("invalid-sort", "Invalid sort property: " + order.getProperty());
+            }
+            if (order.isIgnoreCase() || order.getNullHandling() != Sort.NullHandling.NATIVE) {
+                throw new BadRequestException("invalid-sort", "Unsupported sort modifier for property: " + order.getProperty());
+            }
+        });
     }
 
     @Transactional(readOnly = true)
     public ScheduleDtos.ScheduleResponse getSchedule(AuthenticatedUser user, UUID scheduleId) {
-        return ScheduleDtos.ScheduleResponse.from(getOwnedSchedule(user, scheduleId));
+        return ScheduleDtos.ScheduleResponse.from(getOwnedSchedule(user, scheduleId), user);
     }
 
     @Transactional
@@ -86,7 +123,7 @@ public class ScheduleService {
         JobSchedule schedule = getOwnedSchedule(user, scheduleId);
         schedule.setActive(false);
         schedule.setUpdatedAt(Instant.now());
-        return ScheduleDtos.ScheduleResponse.from(scheduleRepository.save(schedule));
+        return ScheduleDtos.ScheduleResponse.from(scheduleRepository.save(schedule), user);
     }
 
     @Transactional
@@ -101,7 +138,7 @@ public class ScheduleService {
         schedule.setActive(true);
         schedule.setNextRunAt(next.toInstant());
         schedule.setUpdatedAt(Instant.now());
-        return ScheduleDtos.ScheduleResponse.from(scheduleRepository.save(schedule));
+        return ScheduleDtos.ScheduleResponse.from(scheduleRepository.save(schedule), user);
     }
 
     @Transactional

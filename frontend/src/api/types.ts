@@ -19,6 +19,7 @@ export type ScheduleType = 'IMMEDIATE' | 'DELAYED' | 'RECURRING';
 
 export type ExecutionStatus =
   | 'RUNNING'
+  | 'SUCCEEDED'
   | 'COMPLETED'
   | 'FAILED'
   | 'TIMED_OUT'
@@ -31,6 +32,19 @@ export type MisfirePolicy = 'SKIP' | 'FIRE_ONCE' | 'CATCH_UP';
 export type WorkerStatus = 'ACTIVE' | 'DRAINING' | 'OFFLINE';
 
 export type OutboxStatus = 'PENDING' | 'PROCESSING' | 'PUBLISHED' | 'FAILED';
+
+export type ArtifactStatus = 'STAGED' | 'READY';
+
+export interface ArtifactResponse {
+  id: string;
+  filename: string;
+  contentType: string;
+  format: string;
+  fileSize: number;
+  sha256Checksum: string;
+  status: ArtifactStatus;
+  createdAt: string;
+}
 
 // Auth DTOs (AuthDtos.java)
 export interface RegisterRequest {

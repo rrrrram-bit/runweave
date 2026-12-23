@@ -1,8 +1,12 @@
 package com.runweave.worker;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.runweave.artifact.Artifact;
+import com.runweave.artifact.ArtifactRepository;
+import com.runweave.artifact.ArtifactService;
 import com.runweave.auth.User;
 import com.runweave.auth.UserRepository;
+import com.runweave.common.domain.ArtifactStatus;
 import com.runweave.common.domain.ExecutionStatus;
 import com.runweave.common.domain.JobPriority;
 import com.runweave.common.domain.JobStatus;
@@ -23,6 +27,7 @@ import com.runweave.outbox.OutboxPublisher;
 import com.runweave.worker.handler.ExecutionControl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -41,6 +46,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -63,9 +70,13 @@ class JobExecutionFinalizationIntegrationTest {
     @ServiceConnection
     static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine");
 
+    @TempDir
+    static Path tempArtifactsDir;
+
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry registry) {
         registry.add("runweave.jwt.secret", () -> "0123456789abcdef0123456789abcdef");
+        registry.add("runweave.artifacts.storage-dir", () -> tempArtifactsDir.toString());
     }
 
     @Autowired private JobClaimService jobClaimService;
@@ -76,6 +87,8 @@ class JobExecutionFinalizationIntegrationTest {
     @Autowired private JobExecutionRepository jobExecutionRepository;
     @Autowired private OutboxEventRepository outboxEventRepository;
     @Autowired private DeadLetterJobRepository deadLetterJobRepository;
+    @Autowired private ArtifactRepository artifactRepository;
+    @Autowired private ArtifactService artifactService;
     @Autowired private JobLogRepository jobLogRepository;
     @Autowired private UserRepository userRepository;
     @Autowired private JobLeaseService jobLeaseService;
@@ -88,6 +101,7 @@ class JobExecutionFinalizationIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        jdbcTemplate.execute("DELETE FROM artifacts");
         jdbcTemplate.execute("DELETE FROM job_logs");
         jdbcTemplate.execute("DELETE FROM outbox_events");
         jdbcTemplate.execute("DELETE FROM dead_letter_jobs");
@@ -339,7 +353,7 @@ class JobExecutionFinalizationIntegrationTest {
         JobExecutionFinalizer failingFinalizer = new JobExecutionFinalizer(
                 jobRepository, failingWorkerRepo, jobExecutionRepository,
                 jobLeaseService, outboxPublisher, deadLetterJobRepository,
-                objectMapper, transactionManager);
+                artifactRepository, objectMapper, transactionManager);
 
         assertThatThrownBy(() -> failingFinalizer.finalizeFailure(claim2, "boom", true, false))
                 .isInstanceOf(DataIntegrityViolationException.class);
@@ -373,6 +387,179 @@ class JobExecutionFinalizationIntegrationTest {
         assertThat(jobLogRepository.findByExecutionIdAndIdGreaterThanOrderByIdAsc(
                 claim.executionId(), 0L, PageRequest.of(0, 10))).isEmpty();
         assertThat(workerRepository.findById(worker.getId()).orElseThrow().getActiveJobs()).isEqualTo(1);
+    }
+
+    @Test
+    void reportGenerationRequiresExactlyOneStagedArtifactToCompleteAndDoesNotAffectDataSync() {
+        Worker worker = createWorker("exec-test-report-inv", WorkerStatus.ACTIVE, 3);
+
+        // 1. REPORT_GENERATION without any staged artifact must roll back and remain RUNNING
+        Job missingArtifactJob = createQueuedJob(
+                JobType.REPORT_GENERATION,
+                Map.of("reportType", "Daily Audit", "format", "CSV"),
+                3, 0, 10_000L);
+        ClaimedJob missingClaim = jobClaimService.tryClaimNext(worker.getId()).orElseThrow();
+
+        assertThatThrownBy(() -> finalizer.finalizeSuccess(missingClaim, Map.of("reportType", "Daily Audit")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Expected exactly 1 staged artifact");
+
+        Job stillRunningJob = jobRepository.findById(missingArtifactJob.getId()).orElseThrow();
+        assertThat(stillRunningJob.getStatus()).isEqualTo(JobStatus.RUNNING);
+        assertThat(stillRunningJob.getActiveExecutionId()).isEqualTo(missingClaim.executionId());
+        assertThat(stillRunningJob.getLeaseOwner()).isEqualTo(worker.getId());
+
+        JobExecution stillRunningExec = jobExecutionRepository.findById(missingClaim.executionId()).orElseThrow();
+        assertThat(stillRunningExec.getStatus()).isEqualTo(ExecutionStatus.RUNNING);
+        assertThat(stillRunningExec.getResultSummary()).isNull();
+        assertThat(workerRepository.findById(worker.getId()).orElseThrow().getActiveJobs()).isEqualTo(1);
+
+        // 2. Non-unit promotion count (e.g., 2) must also roll back REPORT_GENERATION finalization
+        ArtifactRepository unexpectedMultiCountRepo = (ArtifactRepository) Proxy.newProxyInstance(
+                ArtifactRepository.class.getClassLoader(),
+                new Class<?>[]{ArtifactRepository.class},
+                (proxy, method, args) -> {
+                    if ("promoteStagedToReady".equals(method.getName())) {
+                        return 2;
+                    }
+                    try {
+                        return method.invoke(artifactRepository, args);
+                    } catch (InvocationTargetException ex) {
+                        throw ex.getTargetException();
+                    }
+                }
+        );
+        JobExecutionFinalizer strictCountFinalizer = new JobExecutionFinalizer(
+                jobRepository, workerRepository, jobExecutionRepository,
+                jobLeaseService, outboxPublisher, deadLetterJobRepository,
+                unexpectedMultiCountRepo, objectMapper, transactionManager);
+        assertThatThrownBy(() -> strictCountFinalizer.finalizeSuccess(missingClaim, Map.of("reportType", "Daily Audit")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Expected exactly 1 staged artifact");
+        assertThat(jobRepository.findById(missingArtifactJob.getId()).orElseThrow().getStatus())
+                .isEqualTo(JobStatus.RUNNING);
+        assertThat(workerRepository.findById(worker.getId()).orElseThrow().getActiveJobs()).isEqualTo(1);
+
+        // 3. Stage artifact, attempt fenced-out finalization (remains STAGED), then finalize validly (becomes READY)
+        Artifact staged = artifactService.stageArtifact(
+                missingArtifactJob.getId(), missingClaim.executionId(),
+                "daily-audit.csv", "text/csv", "CSV",
+                "header\nrow\n".getBytes(StandardCharsets.UTF_8));
+        assertThat(staged.getStatus()).isEqualTo(ArtifactStatus.STAGED);
+
+        ClaimedJob staleEpochClaim = new ClaimedJob(
+                missingClaim.jobId(), missingClaim.executionId(), missingClaim.workerId(),
+                missingClaim.jobType(), missingClaim.payload(), missingClaim.attemptNumber(),
+                missingClaim.leaseEpoch() + 1, missingClaim.leaseToken(),
+                missingClaim.leaseExpiresAt(), missingClaim.timeoutMs());
+        assertThat(finalizer.finalizeSuccess(staleEpochClaim, Map.of("artifactId", staged.getId().toString()))
+                .fencedOut()).isTrue();
+        assertThat(artifactRepository.findById(staged.getId()).orElseThrow().getStatus())
+                .isEqualTo(ArtifactStatus.STAGED);
+        assertThat(jobRepository.findById(missingArtifactJob.getId()).orElseThrow().getStatus())
+                .isEqualTo(JobStatus.RUNNING);
+
+        FinalizationResult completed = finalizer.finalizeSuccess(
+                missingClaim, Map.of("artifactId", staged.getId().toString()));
+        assertThat(completed.outcome()).isEqualTo(FinalizationOutcome.COMPLETED);
+        assertThat(artifactRepository.findById(staged.getId()).orElseThrow().getStatus())
+                .isEqualTo(ArtifactStatus.READY);
+        assertThat(jobRepository.findById(missingArtifactJob.getId()).orElseThrow().getStatus())
+                .isEqualTo(JobStatus.COMPLETED);
+        assertThat(jobExecutionRepository.findById(missingClaim.executionId()).orElseThrow().getStatus())
+                .isEqualTo(ExecutionStatus.SUCCEEDED);
+        assertThat(workerRepository.findById(worker.getId()).orElseThrow().getActiveJobs()).isZero();
+
+        // 4. Existing DATA_SYNC finalization still completes with 0 artifacts
+        Job syncJob = createQueuedJob(
+                JobType.DATA_SYNC,
+                Map.of("source", "crm", "destination", "warehouse"),
+                3, 0, 10_000L);
+        ClaimedJob syncClaim = jobClaimService.tryClaimNext(worker.getId()).orElseThrow();
+        FinalizationResult syncResult = finalizer.finalizeSuccess(syncClaim, Map.of("recordsProcessed", 250));
+        assertThat(syncResult.outcome()).isEqualTo(FinalizationOutcome.COMPLETED);
+        assertThat(artifactRepository.findByExecutionId(syncClaim.executionId())).isEmpty();
+        assertThat(jobRepository.findById(syncJob.getId()).orElseThrow().getStatus()).isEqualTo(JobStatus.COMPLETED);
+        assertThat(workerRepository.findById(worker.getId()).orElseThrow().getActiveJobs()).isZero();
+    }
+
+    @Test
+    void dataSyncTimeoutInterruptsBlockingHandlerRecordsTimedOutAndPreservesFencing() {
+        Worker worker = createWorker("exec-test-timeout", WorkerStatus.ACTIVE, 2);
+        Job timeoutJob = createQueuedJob(
+                JobType.DATA_SYNC,
+                Map.of(
+                        "source", "crm",
+                        "destination", "warehouse",
+                        "recordCount", 200,
+                        "batchSize", 100,
+                        "simulateStepDelayMs", 3000
+                ),
+                3, 0, 120L);
+
+        ClaimedJob claim = jobClaimService.tryClaimNext(worker.getId()).orElseThrow();
+        FinalizationResult result = jobExecutionRunner.execute(claim);
+        assertThat(result.outcome()).isEqualTo(FinalizationOutcome.TIMED_OUT_RETRY_SCHEDULED);
+
+        Job updatedJob = jobRepository.findById(timeoutJob.getId()).orElseThrow();
+        assertThat(updatedJob.getStatus()).isEqualTo(JobStatus.RETRY_SCHEDULED);
+        assertThat(updatedJob.getRetryCount()).isEqualTo(1);
+
+        JobExecution exec = jobExecutionRepository.findById(claim.executionId()).orElseThrow();
+        assertThat(exec.getStatus()).isEqualTo(ExecutionStatus.TIMED_OUT);
+        assertThat(workerRepository.findById(worker.getId()).orElseThrow().getActiveJobs()).isZero();
+
+        // Stale finalization on already-finalized execution must be fenced out
+        assertThat(finalizer.finalizeSuccess(claim, Map.of("recordsProcessed", 200)).fencedOut()).isTrue();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deadLetterPersistsRedactedSnapshotForNestedCredentialsTokensAndHeaders() {
+        Worker worker = createWorker("exec-test-dlq-redact", WorkerStatus.ACTIVE, 2);
+        Map<String, Object> sensitivePayload = Map.of(
+                "source", "orders-db",
+                "destination", "analytics-warehouse",
+                "credentials", Map.of("username", "svc-orders", "password", "super-secret-db-pass"),
+                "headers", Map.of(
+                        "Authorization", "Bearer top-secret-bearer",
+                        "X-Api-Key", "api-key-999",
+                        "Cookie", "sid=cookie-secret",
+                        "X-Correlation-Id", "corr-123"
+                ),
+                "nested", List.of(Map.of("refreshToken", "rt-hidden-xyz", "region", "eu-west-1")),
+                "simulateFailure", true,
+                "retryable", false,
+                "failureReason", "Failed with Bearer leak-in-msg and ?access_token=qsecret"
+        );
+        Job secretJob = createQueuedJob(JobType.DATA_SYNC, sensitivePayload, 3, 0, 10_000L);
+        ClaimedJob claim = jobClaimService.tryClaimNext(worker.getId()).orElseThrow();
+        FinalizationResult result = jobExecutionRunner.execute(claim);
+        assertThat(result.outcome()).isEqualTo(FinalizationOutcome.FAILED_DEAD_LETTERED);
+
+        DeadLetterJob dlq = deadLetterJobRepository.findByJobIdAndReprocessedAtIsNull(secretJob.getId()).orElseThrow();
+        String serializedSnapshot = dlq.getJobSnapshot().toString();
+        assertThat(serializedSnapshot)
+                .doesNotContain("super-secret-db-pass")
+                .doesNotContain("top-secret-bearer")
+                .doesNotContain("api-key-999")
+                .doesNotContain("cookie-secret")
+                .doesNotContain("rt-hidden-xyz")
+                .contains("orders-db")
+                .contains("corr-123")
+                .contains("eu-west-1");
+        assertThat(dlq.getFailureReason())
+                .doesNotContain("leak-in-msg")
+                .doesNotContain("qsecret");
+
+        Map<String, Object> persistedPayload = (Map<String, Object>) dlq.getJobSnapshot().get("payload");
+        assertThat(persistedPayload.get("credentials")).isEqualTo("[REDACTED]");
+        Map<String, Object> persistedHeaders = (Map<String, Object>) persistedPayload.get("headers");
+        assertThat(persistedHeaders)
+                .containsEntry("Authorization", "[REDACTED]")
+                .containsEntry("X-Api-Key", "[REDACTED]")
+                .containsEntry("Cookie", "[REDACTED]")
+                .containsEntry("X-Correlation-Id", "corr-123");
     }
 
     private Worker createWorker(String id, WorkerStatus status, int maxConcurrency) {

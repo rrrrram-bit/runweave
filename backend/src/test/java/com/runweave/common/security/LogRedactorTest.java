@@ -110,4 +110,99 @@ class LogRedactorTest {
         Map<String, Object> sanitizedDeep = LogRedactor.redactMetadata(deep);
         assertThat(sanitizedDeep).isNotNull();
     }
+
+    @Test
+    void redactsHyphenatedCamelCaseSignatureBasicAndQuerySecretsWithoutFalsePositives() {
+        String url = "https://user:urlpass@hooks.example.com/events?mode=live&api-key=k-1&sig=s-2&auth-token=t-3";
+        String redactedUrl = LogRedactor.redact(url);
+        assertThat(redactedUrl)
+                .doesNotContain("urlpass")
+                .doesNotContain("k-1")
+                .doesNotContain("s-2")
+                .doesNotContain("t-3")
+                .contains("mode=live")
+                .contains("api-key=[REDACTED]")
+                .contains("sig=[REDACTED]")
+                .contains("auth-token=[REDACTED]");
+
+        assertThat(LogRedactor.redact("Header Basic dXNlcjpwYXNz and Basic validation failed"))
+                .doesNotContain("dXNlcjpwYXNz")
+                .contains("Basic [REDACTED]")
+                .contains("Basic validation failed");
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("X-Auth", "raw-auth-secret");
+        payload.put("X-Webhook-Signature", "hmac-sha256-deadbeef");
+        payload.put("X-My-Api-Key", "custom-api-key-val");
+        payload.put("accessToken", "camel-access-token");
+        payload.put("author", "Alice");
+        payload.put("event", "order.created");
+        payload.put("nested", List.of(Map.of("clientSecret", "cs-1"), "Bearer arr-jwt"));
+
+        Map<String, Object> sanitized = LogRedactor.redactMetadata(payload);
+        assertThat(sanitized.get("X-Auth")).isEqualTo("[REDACTED]");
+        assertThat(sanitized.get("X-Webhook-Signature")).isEqualTo("[REDACTED]");
+        assertThat(sanitized.get("X-My-Api-Key")).isEqualTo("[REDACTED]");
+        assertThat(sanitized.get("accessToken")).isEqualTo("[REDACTED]");
+        assertThat(sanitized.get("author")).isEqualTo("Alice");
+        assertThat(sanitized.get("event")).isEqualTo("order.created");
+
+        @SuppressWarnings("unchecked")
+        List<Object> nested = (List<Object>) sanitized.get("nested");
+        assertThat(nested.get(0)).isEqualTo(Map.of("clientSecret", "[REDACTED]"));
+        assertThat(nested.get(1)).isEqualTo("Bearer [REDACTED]");
+    }
+
+    @Test
+    void redactsPrefixedQueryParamsJsonAndFormStringsAndConnectionUrlsWithoutFalsePositives() {
+        String rawUrl = "https://hooks.example.com/ingest?mode=fast&webhook_secret=ws-1&bot_token=bt-2"
+                + "&signing_secret=ss-3&access_key=ak-4&webhook_key=wk-5&auth_key=ak2-6"
+                + "&encryption_key=ek-7&stripe_signature=st-8&public_key=pk_live_safe&idempotency_key=req-99";
+        String redactedUrl = LogRedactor.redact(rawUrl);
+
+        assertThat(redactedUrl)
+                .doesNotContain("ws-1", "bt-2", "ss-3", "ak-4", "wk-5", "ak2-6", "ek-7", "st-8")
+                .contains("mode=fast")
+                .contains("public_key=pk_live_safe")
+                .contains("idempotency_key=req-99")
+                .contains("webhook_secret=[REDACTED]")
+                .contains("bot_token=[REDACTED]")
+                .contains("signing_secret=[REDACTED]")
+                .contains("access_key=[REDACTED]")
+                .contains("webhook_key=[REDACTED]")
+                .contains("auth_key=[REDACTED]")
+                .contains("encryption_key=[REDACTED]")
+                .contains("stripe_signature=[REDACTED]");
+
+        String formEncoded = "grant_type=client_credentials&webhook_secret=form-sec-1&mode=fast&bot_token=form-tok-2";
+        assertThat(LogRedactor.redact(formEncoded))
+                .doesNotContain("form-sec-1", "form-tok-2")
+                .contains("grant_type=client_credentials")
+                .contains("webhook_secret=[REDACTED]&mode=fast&bot_token=[REDACTED]");
+
+        String jsonString = "{\"bot_token\":\"bt-json\",\"webhook_secret\":12345,"
+                + "\"author\":\"alice\",\"tokenCount\":42,\"publicKey\":\"pk_1\"}";
+        assertThat(LogRedactor.redact(jsonString))
+                .doesNotContain("bt-json", "12345")
+                .contains("\"bot_token\":\"[REDACTED]\"")
+                .contains("\"webhook_secret\":[REDACTED]")
+                .contains("\"author\":\"alice\"")
+                .contains("\"tokenCount\":42")
+                .contains("\"publicKey\":\"pk_1\"");
+
+        assertThat(LogRedactor.redact("postgresql://sync:db-secret@db.internal:5432/prod"))
+                .doesNotContain("db-secret")
+                .isEqualTo("postgresql://sync:[REDACTED]@db.internal:5432/prod");
+
+        Map<String, Object> harmless = new LinkedHashMap<>();
+        harmless.put("author", "bob");
+        harmless.put("keyword", "java");
+        harmless.put("publicKey", "pk_123");
+        harmless.put("idempotencyKey", "idem-1");
+        harmless.put("storageKey", "j1/e1/s1/file.pdf");
+        harmless.put("tokenCount", 12);
+        harmless.put("source", "crm");
+        harmless.put("destination", "warehouse");
+        assertThat(LogRedactor.redactMetadata(harmless)).containsExactlyEntriesOf(harmless);
+    }
 }

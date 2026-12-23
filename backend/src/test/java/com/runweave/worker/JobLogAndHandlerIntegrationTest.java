@@ -19,6 +19,7 @@ import com.runweave.worker.handler.JobHandler;
 import com.runweave.worker.handler.JobHandlerRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -35,6 +36,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -55,11 +57,15 @@ class JobLogAndHandlerIntegrationTest {
     @Container
     static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
+    @TempDir
+    static Path tempArtifactsDir;
+
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry registry) {
         registry.add("runweave.jwt.secret", () -> "0123456789abcdef0123456789abcdef");
         registry.add("spring.data.redis.host", redis::getHost);
         registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+        registry.add("runweave.artifacts.storage-dir", () -> tempArtifactsDir.toString());
     }
 
     @Autowired private JobHandlerRegistry handlerRegistry;
@@ -77,6 +83,7 @@ class JobLogAndHandlerIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        jdbcTemplate.execute("DELETE FROM artifacts");
         jdbcTemplate.execute("DELETE FROM job_logs");
         jdbcTemplate.execute("DELETE FROM dead_letter_jobs");
         jdbcTemplate.execute("UPDATE jobs SET active_execution_id = NULL");

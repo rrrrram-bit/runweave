@@ -715,4 +715,90 @@ class ExecutionControlTest {
         assertThat(cancelledChild.hasParentRegistration()).isFalse();
         assertThat(parent.listenerCount()).isZero();
     }
+
+    @Test
+    void simultaneousLeaseLossAndDeadlineExpirationNeverOverwritesOrInvokesListenerTwice() throws Exception {
+        for (int round = 0; round < 50; round++) {
+            ExecutionControl control = ExecutionControl.withDeadlineNanos(System.nanoTime() - 1_000L);
+            AtomicInteger listenerCalls = new AtomicInteger();
+            control.onCancel(listenerCalls::incrementAndGet);
+
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch start = new CountDownLatch(1);
+            try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+                Future<?> leaseLossTask = pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    control.cancel(CancellationReason.LEASE_LOST);
+                    return null;
+                });
+                Future<?> deadlineTask = pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    control.triggerDeadlineIfExpired();
+                    return null;
+                });
+                assertThat(ready.await(2, TimeUnit.SECONDS)).isTrue();
+                start.countDown();
+                leaseLossTask.get(2, TimeUnit.SECONDS);
+                deadlineTask.get(2, TimeUnit.SECONDS);
+            }
+
+            assertThat(control.isCancelled()).isTrue();
+            assertThat(listenerCalls.get()).isEqualTo(1);
+            CancellationInfo snapshot = control.cancellationSnapshot().orElseThrow();
+            assertThat(snapshot.source()).isEqualTo(CancellationSource.LOCAL);
+            assertThat(snapshot.reason()).isIn(CancellationReason.LEASE_LOST, CancellationReason.DEADLINE_EXCEEDED);
+
+            // Subsequent calls from either path must not overwrite the winning reason or re-invoke callbacks
+            CancellationReason winner = snapshot.reason();
+            control.cancel(CancellationReason.LEASE_LOST);
+            control.triggerDeadlineIfExpired();
+            control.cancel(CancellationReason.WORKER_SHUTDOWN);
+            assertThat(control.cancellationReason()).contains(winner);
+            assertThat(listenerCalls.get()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void simultaneousWorkerShutdownAndDeadlineExpirationPreserveSingleReasonAndSingleCallback() throws Exception {
+        for (int round = 0; round < 50; round++) {
+            ExecutionControl parent = ExecutionControl.unbounded();
+            ExecutionControl child = ExecutionControl.childWithDeadlineNanos(parent, System.nanoTime() - 1_000L);
+            AtomicInteger childCalls = new AtomicInteger();
+            child.onCancel(childCalls::incrementAndGet);
+
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch start = new CountDownLatch(1);
+            try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+                Future<?> shutdownTask = pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    parent.cancel(CancellationReason.WORKER_SHUTDOWN);
+                    return null;
+                });
+                Future<?> deadlineTask = pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    child.triggerDeadlineIfExpired();
+                    return null;
+                });
+                assertThat(ready.await(2, TimeUnit.SECONDS)).isTrue();
+                start.countDown();
+                shutdownTask.get(2, TimeUnit.SECONDS);
+                deadlineTask.get(2, TimeUnit.SECONDS);
+            }
+
+            assertThat(child.isCancelled()).isTrue();
+            assertThat(childCalls.get()).isEqualTo(1);
+            CancellationInfo snap = child.cancellationSnapshot().orElseThrow();
+            if (snap.source() == CancellationSource.PARENT) {
+                assertThat(snap.reason()).isEqualTo(CancellationReason.WORKER_SHUTDOWN);
+            } else {
+                assertThat(snap.source()).isEqualTo(CancellationSource.LOCAL);
+                assertThat(snap.reason()).isEqualTo(CancellationReason.DEADLINE_EXCEEDED);
+            }
+            child.close();
+        }
+    }
 }

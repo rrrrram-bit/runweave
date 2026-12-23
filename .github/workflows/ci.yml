@@ -30,3 +30,51 @@ jobs:
 
       - name: Build and Run Tests
         run: mvn -B verify
+
+  frontend-verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Run unit and integration tests
+        run: npm test
+
+      - name: Build production bundle
+        run: npm run build
+
+  compose-validate:
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_PASSWORD: ci_dummy_postgres_password
+      REDIS_PASSWORD: ci_dummy_redis_password
+      RUNWEAVE_JWT_SECRET: 0123456789abcdef0123456789abcdef
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate default Docker Compose configuration
+        run: docker compose config -q
+
+      - name: Validate development Docker Compose override
+        run: docker compose -f docker-compose.yml -f docker-compose.dev.yml config -q
+
+      - name: Validate OCI resource-bounded Docker Compose override
+        run: docker compose -f docker-compose.yml -f docker-compose.oci.yml config -q

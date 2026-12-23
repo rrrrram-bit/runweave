@@ -1,8 +1,10 @@
 package com.runweave.job;
 
+import com.runweave.auth.AuthenticatedUser;
 import com.runweave.common.domain.JobPriority;
 import com.runweave.common.domain.JobType;
 import com.runweave.common.domain.MisfirePolicy;
+import com.runweave.common.security.LogRedactor;
 import jakarta.validation.constraints.*;
 
 import java.time.Instant;
@@ -45,6 +47,22 @@ public final class ScheduleDtos {
             Instant updatedAt
     ) {
         public static ScheduleResponse from(JobSchedule s) {
+            return from(s, s.getPayload());
+        }
+
+        /**
+         * Resource owners retain full access to their payload configuration.
+         * Cross-tenant administrative reads return a non-mutating, recursively redacted view of {@code payload}.
+         */
+        public static ScheduleResponse from(JobSchedule s, AuthenticatedUser viewer) {
+            boolean isOwner = viewer != null && viewer.id().equals(s.getCreatedBy());
+            Map<String, Object> visiblePayload = isOwner
+                    ? s.getPayload()
+                    : LogRedactor.redactMetadata(s.getPayload());
+            return from(s, visiblePayload);
+        }
+
+        private static ScheduleResponse from(JobSchedule s, Map<String, Object> payload) {
             return new ScheduleResponse(
                     s.getId(),
                     s.getName(),
@@ -58,7 +76,7 @@ public final class ScheduleDtos {
                     s.isActive(),
                     s.getLastRunAt(),
                     s.getNextRunAt(),
-                    s.getPayload(),
+                    payload,
                     s.getCreatedAt(),
                     s.getUpdatedAt()
             );

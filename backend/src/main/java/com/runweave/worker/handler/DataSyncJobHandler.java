@@ -12,6 +12,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Deterministic demo/simulation handler for {@link JobType#DATA_SYNC}.
@@ -57,7 +58,7 @@ public class DataSyncJobHandler implements JobHandler {
     @Override
     public JobExecutionResult execute(JobExecutionContext context) throws InterruptedException {
         Objects.requireNonNull(context, "context must not be null");
-        checkInterrupted(context);
+        checkCancellationOrInterruption(context);
 
         Map<String, Object> payload = context.payload();
         String source = JobPayloadSupport.requireNonBlankString(payload, "source");
@@ -83,26 +84,56 @@ public class DataSyncJobHandler implements JobHandler {
         int totalBatches = recordCount == 0 ? 0 : (int) Math.ceil((double) recordCount / batchSize);
         int processed = 0;
 
-        for (int batch = 1; batch <= totalBatches; batch++) {
-            checkInterrupted(context);
-            if (stepDelayMs > 0) {
-                try {
-                    Thread.sleep(stepDelayMs);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    jobLogService.warnBestEffort(context.executionId(),
-                            "Simulated data sync interrupted at batch " + batch + " of " + totalBatches);
-                    throw e;
+        Thread callingThread = Thread.currentThread();
+        Object cancelScopeLock = new Object();
+        AtomicBoolean cancelScopeActive = new AtomicBoolean(true);
+        AutoCloseable cancelRegistration = context.executionControl().onCancel(() -> {
+            synchronized (cancelScopeLock) {
+                if (cancelScopeActive.get()) {
+                    callingThread.interrupt();
                 }
             }
-            int remaining = recordCount - processed;
-            processed += Math.min(batchSize, remaining);
+        });
+        try {
+            for (int batch = 1; batch <= totalBatches; batch++) {
+                checkCancellationOrInterruption(context);
+                if (stepDelayMs > 0) {
+                    try {
+                        Thread.sleep(stepDelayMs);
+                    } catch (InterruptedException e) {
+                        jobLogService.warnBestEffort(context.executionId(),
+                                "Simulated data sync interrupted at batch " + batch + " of " + totalBatches);
+                        if (!context.executionControl().deadlineExceeded()) {
+                            Thread.currentThread().interrupt();
+                        }
+                        throw e;
+                    }
+                    checkCancellationOrInterruption(context);
+                }
+                int remaining = recordCount - processed;
+                processed += Math.min(batchSize, remaining);
 
-            if (simulateFailure && batch == 1) {
-                jobLogService.errorBestEffort(context.executionId(),
-                        "Simulated data sync failed: " + failureReason,
-                        Map.of("batch", batch, "retryable", retryable));
-                return JobExecutionResult.failure(failureReason, retryable);
+                if (simulateFailure && batch == 1) {
+                    jobLogService.errorBestEffort(context.executionId(),
+                            "Simulated data sync failed: " + failureReason,
+                            Map.of("batch", batch, "retryable", retryable));
+                    return JobExecutionResult.failure(failureReason, retryable);
+                }
+            }
+        } finally {
+            synchronized (cancelScopeLock) {
+                cancelScopeActive.set(false);
+            }
+            try {
+                cancelRegistration.close();
+            } catch (Exception ex) {
+                if (ex instanceof InterruptedException ie) {
+                    throw ie;
+                }
+                if (ex instanceof RuntimeException re) {
+                    throw re;
+                }
+                throw new IllegalStateException("Unexpected error closing ExecutionControl listener", ex);
             }
         }
 
@@ -129,10 +160,26 @@ public class DataSyncJobHandler implements JobHandler {
         return JobExecutionResult.success(summary);
     }
 
-    private void checkInterrupted(JobExecutionContext context) throws InterruptedException {
-        if (Thread.currentThread().isInterrupted()) {
-            jobLogService.warnBestEffort(context.executionId(), "Simulated data sync interrupted before completion");
+    private void checkCancellationOrInterruption(JobExecutionContext context) throws InterruptedException {
+        if (Thread.interrupted()) {
+            try {
+                jobLogService.warnBestEffort(context.executionId(), "Simulated data sync interrupted before completion");
+            } finally {
+                if (!context.executionControl().deadlineExceeded()) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             throw new InterruptedException("DataSyncJobHandler interrupted for execution " + context.executionId());
+        }
+        ExecutionControl control = context.executionControl();
+        if (control.isExpired() || control.isCancelled()) {
+            String reason = control.cancellationReason()
+                    .map(Enum::name)
+                    .orElse("CANCELLED");
+            jobLogService.warnBestEffort(context.executionId(),
+                    "Simulated data sync cancelled (" + reason + ") before completion");
+            throw new InterruptedException(
+                    "DataSyncJobHandler cancelled (" + reason + ") for execution " + context.executionId());
         }
     }
 

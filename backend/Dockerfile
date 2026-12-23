@@ -8,8 +8,10 @@ RUN mvn -B clean package -DskipTests
 
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
-RUN addgroup -S runweave && adduser -S runweave -G runweave
+RUN addgroup -S runweave && adduser -S runweave -G runweave \
+    && mkdir -p /var/lib/runweave/artifacts \
+    && chown -R runweave:runweave /var/lib/runweave
 USER runweave
 COPY --from=build /app/target/runweave-backend-*.jar app.jar
 EXPOSE 8080
-ENTRYPOINT ["java", "-XX:+UseZGC", "-XX:+ZGenerational", "-jar", "/app/app.jar"]
+ENTRYPOINT ["sh", "-c", "exec java ${JAVA_OPTS:--XX:+UseG1GC -XX:MaxRAMPercentage=70.0} -jar /app/app.jar"]

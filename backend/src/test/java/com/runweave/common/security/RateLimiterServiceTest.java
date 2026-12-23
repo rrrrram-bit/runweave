@@ -89,4 +89,66 @@ class RateLimiterServiceTest {
                 "job_create", properties.rateLimit().jobCreate(), "user-123"))
                 .doesNotThrowAnyException();
     }
+
+    @Test
+    void usesRightmostValidIpFromXForwardedForWhenTrustedToPreventSpoofing() {
+        RunWeaveProperties trustedProps = new RunWeaveProperties(
+                properties.jwt(),
+                properties.worker(),
+                properties.scheduler(),
+                properties.retry(),
+                new RunWeaveProperties.RateLimitProperties(
+                        true,
+                        properties.rateLimit().register(),
+                        properties.rateLimit().login(),
+                        properties.rateLimit().refresh(),
+                        properties.rateLimit().jobCreate()
+                )
+        );
+        RateLimiterService trustedLimiter = new RateLimiterService(redisTemplate, trustedProps);
+
+        HttpServletRequest req = mock(HttpServletRequest.class);
+        when(req.getRemoteAddr()).thenReturn("172.18.0.5");
+        when(req.getHeader("X-Forwarded-For")).thenReturn("10.0.0.1, spoofed-host, 198.51.100.42");
+
+        assertThat(trustedLimiter.resolveClientIp(req)).isEqualTo("198.51.100.42");
+
+        // Invalid rightmost X-Forwarded-For (e.g. "unknown" or malformed) must NEVER fall back left to spoofed client IPs
+        when(req.getHeader("X-Forwarded-For")).thenReturn("203.0.113.55, unknown");
+        when(req.getHeader("X-Real-IP")).thenReturn(null);
+        assertThat(trustedLimiter.resolveClientIp(req)).isEqualTo("172.18.0.5");
+
+        when(req.getHeader("X-Forwarded-For")).thenReturn("203.0.113.55, malformed-entry");
+        assertThat(trustedLimiter.resolveClientIp(req)).isEqualTo("172.18.0.5");
+
+        // Valid X-Real-IP acts as proxy-set fallback when X-Forwarded-For rightmost is invalid
+        when(req.getHeader("X-Forwarded-For")).thenReturn("not-an-ip, bad:key:value");
+        when(req.getHeader("X-Real-IP")).thenReturn("203.0.113.9");
+        assertThat(trustedLimiter.resolveClientIp(req)).isEqualTo("203.0.113.9");
+
+        // IPv4 with valid port and bracketed/unbracketed IPv6 canonicalization
+        when(req.getHeader("X-Forwarded-For")).thenReturn("10.0.0.1, 198.51.100.77:54321");
+        assertThat(trustedLimiter.resolveClientIp(req)).isEqualTo("198.51.100.77");
+
+        when(req.getHeader("X-Forwarded-For")).thenReturn("10.0.0.1, 2001:0db8::0001");
+        assertThat(trustedLimiter.resolveClientIp(req)).isEqualTo("2001:db8:0:0:0:0:0:1");
+
+        when(req.getHeader("X-Forwarded-For")).thenReturn("10.0.0.1, [2001:0db8::0002]:8443");
+        assertThat(trustedLimiter.resolveClientIp(req)).isEqualTo("2001:db8:0:0:0:0:0:2");
+
+        // Invalid ports, octal-style leading zeros, and zone IDs in rightmost entry fall back without using left entry
+        when(req.getHeader("X-Real-IP")).thenReturn(null);
+        for (String badRightmost : List.of(
+                "203.0.113.55, 198.51.100.77:99999",
+                "203.0.113.55, 198.51.100.77:0",
+                "203.0.113.55, 0177.0.0.1",
+                "203.0.113.55, [2001:db8::1]:abc",
+                "203.0.113.55, [fe80::1%eth0]"
+        )) {
+            when(req.getHeader("X-Forwarded-For")).thenReturn(badRightmost);
+            assertThat(trustedLimiter.resolveClientIp(req))
+                    .as("Must ignore spoofed left entry when rightmost invalid: %s", badRightmost)
+                    .isEqualTo("172.18.0.5");
+        }
+    }
 }

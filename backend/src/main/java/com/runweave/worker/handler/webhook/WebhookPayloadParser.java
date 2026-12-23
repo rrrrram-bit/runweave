@@ -2,6 +2,7 @@ package com.runweave.worker.handler.webhook;
 
 import com.runweave.common.security.ValidatedWebhookTarget;
 import com.runweave.worker.handler.InvalidJobPayloadException;
+import org.apache.hc.core5.http.ContentType;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -206,6 +207,11 @@ public final class WebhookPayloadParser {
             if ("content-type".equalsIgnoreCase(entry.getKey())) {
                 if (entry.getValue().isBlank()) {
                     throw new InvalidJobPayloadException("Explicit Content-Type header must not be blank");
+                }
+                try {
+                    ContentType.parse(entry.getValue());
+                } catch (IllegalArgumentException ex) {
+                    throw new InvalidJobPayloadException("Invalid Content-Type header: " + ex.getMessage(), ex);
                 }
                 return entry.getValue();
             }

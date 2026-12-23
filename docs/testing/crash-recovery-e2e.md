@@ -11,11 +11,11 @@ Verify that RunWeave's distributed lease-expiration, reaper reclamation, retry s
 RunWeave separates durable state management in PostgreSQL from low-latency dispatch in Redis:
 
 1. **Ingress (`api` profile):** `JobController` / `JobService` persists the job in PostgreSQL (`jobs`) and writes a `JOB_ENQUEUE_READY` event to `outbox_events` in the same transaction.
-2. **Dispatch (`scheduler` profile):** `OutboxDispatcher` (`250 ms` poll) claims outbox events and pushes the job ID into Redis priority queues (`rw:queue:<priority>`).
-3. **Claim & Lease (`worker` profile):** `WorkerPoller` calls `JobClaimService.tryClaimNext(workerId)`, which atomically locks the highest-priority `QUEUED` job (`FOR UPDATE SKIP LOCKED`), reserves capacity on `workers`, increments `lease_epoch`, assigns a fresh `lease_token` and `lease_expires_at` (`NOW() + 60s`), and creates a `RUNNING` row in `job_executions`.
-4. **Lease Renewal (`worker` profile):** `JobLeaseRenewalManager` renews `lease_expires_at` every `15s` (`lease-renewal-interval-ms: 15000`) and mirrors the lease to Redis (`rw:leases`).
+2. **Dispatch (`scheduler` profile):** `OutboxDispatcher` (`250 ms` poll) claims outbox events and pushes the job ID into Redis priority queues (`runweave:queue:ready:{priority}` + `runweave:queue:queued_set`).
+3. **Claim & Lease (`worker` profile):** `WorkerPoller` calls `JobClaimService.tryClaimNext(workerId)`, which atomically locks the highest-priority `QUEUED` job (`FOR UPDATE SKIP LOCKED`), reserves capacity on `workers`, increments `lease_epoch`, assigns a fresh `lease_token` and `lease_expires_at` (`clock_timestamp() + 60s`), and creates a `RUNNING` row in `job_executions`.
+4. **Lease Renewal (`worker` profile):** `JobLeaseRenewalManager` renews `lease_expires_at` every `15s` (`lease-renewal-interval-ms: 15000`) and mirrors the lease to Redis (`runweave:leases`).
 5. **Crash Detection & Reclamation (`scheduler` profile):**
-   - `LeaseReaperService.reapExpiredLeases()` runs every `15s` (`reaper-interval-ms: 15000`), scanning Redis `rw:leases` and PostgreSQL (`clock_timestamp()`).
+   - `LeaseReaperService.reapExpiredLeases()` runs every `15s` (`reaper-interval-ms: 15000`), scanning Redis `runweave:leases` and PostgreSQL (`clock_timestamp()`).
    - `JobLeaseService.tryReclaimExpiredLease(...)` acquires row locks in global order `jobs -> workers -> job_executions`, re-verifies expiry against `clock_timestamp()`, marks the abandoned `job_executions` row `TIMED_OUT` (`"Worker lease expired"`), transitions the job to `RETRY_SCHEDULED` (or `DEAD_LETTER` if retries are exhausted) while preserving `lease_epoch`, enqueues a delayed outbox event, and releases the crashed worker's `active_jobs` slot.
    - `WorkerHealthReconciliationService.reconcileWorkerHealth()` (`reconcile-interval-ms: 30000`) marks workers with stale heartbeats (`> 30s`) `OFFLINE` and resets orphaned `active_jobs` counts once no `RUNNING` executions remain.
 

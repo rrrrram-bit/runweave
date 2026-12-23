@@ -242,8 +242,18 @@ describe('Schedules Page (/schedules)', () => {
     await user.clear(tzInput);
     await user.type(tzInput, 'America/New_York');
 
-    // Invalid JSON payload
+    // Rejects unsupported XLSX format for REPORT_GENERATION schedule
+    await user.selectOptions(jobTypeSelect, 'REPORT_GENERATION');
     const payloadInput = screen.getByLabelText(/payload/i);
+    await user.clear(payloadInput);
+    await user.click(payloadInput);
+    await user.paste('{"reportType":"daily","format":"XLSX","sections":3}');
+    await user.click(screen.getByRole('button', { name: /submit schedule/i }));
+    expect(
+      await screen.findByText('Unsupported report format "XLSX". Supported formats are PDF, JSON, and CSV.'),
+    ).toBeInTheDocument();
+
+    // Invalid JSON payload
     await user.clear(payloadInput);
     await user.click(payloadInput);
     await user.paste('{bad-json');
@@ -292,13 +302,19 @@ describe('Schedules Page (/schedules)', () => {
     await user.click(await screen.findByRole('button', { name: /create schedule/i }));
     await user.type(screen.getByLabelText(/schedule name/i), 'nightly-report');
     await user.selectOptions(screen.getByLabelText(/job type/i), 'REPORT_GENERATION');
+
+    const formatSelect = screen.getByLabelText(/report format/i) as HTMLSelectElement;
+    expect(Array.from(formatSelect.options).map((o) => o.value)).toEqual(['PDF', 'JSON', 'CSV']);
+    expect(formatSelect).toHaveValue('PDF');
+    await user.selectOptions(formatSelect, 'CSV');
+
     await user.selectOptions(screen.getByLabelText(/misfire policy/i), 'CATCH_UP');
 
     // First attempt -> backend 400 maps field error
     await user.click(screen.getByRole('button', { name: /submit schedule/i }));
     expect(await screen.findByText('Invalid 6-field Spring cron expression')).toBeInTheDocument();
 
-    // Second attempt -> succeeds
+    // Second attempt -> succeeds with CSV payload unchanged
     await user.click(screen.getByRole('button', { name: /submit schedule/i }));
     expect(await screen.findByText('Schedule created')).toBeInTheDocument();
     expect(capturedBody).toMatchObject({
@@ -307,6 +323,11 @@ describe('Schedules Page (/schedules)', () => {
       misfirePolicy: 'CATCH_UP',
       cronExpression: '0 */5 * * * *',
       timezone: 'UTC',
+      payload: {
+        reportType: 'daily-reconciliation',
+        format: 'CSV',
+        title: 'Daily Reconciliation Report',
+      },
     });
     expect(invalidateSpy).toHaveBeenCalled();
   });
@@ -380,5 +401,60 @@ describe('Schedules Page (/schedules)', () => {
     expect(await screen.findByText('Schedule deleted')).toBeInTheDocument();
     expect(await screen.findByText('No schedules yet')).toBeInTheDocument();
     expect(deleteCount).toBe(1);
+  });
+
+  it('clears stale payload validation errors when invalid JSON is fixed or Reset template is clicked', async () => {
+    const user = userEvent.setup();
+    renderSchedulesPage();
+
+    await user.click(await screen.findByRole('button', { name: /create schedule/i }));
+    const dialog = screen.getByRole('dialog', { name: /create schedule/i });
+    await user.type(within(dialog).getByLabelText(/schedule name/i), 'schedule-recovery-test');
+    await user.selectOptions(within(dialog).getByLabelText(/job type/i), 'REPORT_GENERATION');
+
+    const payloadInput = within(dialog).getByLabelText(/payload \(json object\)/i) as HTMLTextAreaElement;
+
+    // 1. Enter broken JSON and submit -> shows JSON error and hides report title input
+    await user.clear(payloadInput);
+    await user.click(payloadInput);
+    await user.paste('{broken-json');
+    expect(within(dialog).queryByLabelText(/report title/i)).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: /submit schedule/i }));
+    expect(await within(dialog).findByText('Payload must be valid JSON')).toBeInTheDocument();
+
+    // 2. Fix JSON back to a valid report payload -> clears stale error AND restores report builder
+    await user.clear(payloadInput);
+    await user.click(payloadInput);
+    await user.paste(
+      JSON.stringify({
+        reportType: 'daily-reconciliation',
+        format: 'PDF',
+        title: 'Recovered Report',
+        sections: [{ name: 'Summary', type: 'TEXT', content: 'Recovered content' }],
+      }),
+    );
+
+    expect(within(dialog).queryByText('Payload must be valid JSON')).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/report title/i)).toHaveValue('Recovered Report');
+
+    // 3. Enter invalid report payload, submit, then click Reset template -> clears stale payload error
+    await user.clear(payloadInput);
+    await user.click(payloadInput);
+    await user.paste('{"reportType":"daily","format":"XLSX"}');
+    await user.click(within(dialog).getByRole('button', { name: /submit schedule/i }));
+    expect(
+      await within(dialog).findByText(
+        'Unsupported report format "XLSX". Supported formats are PDF, JSON, and CSV.',
+      ),
+    ).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: /reset template/i }));
+    expect(
+      within(dialog).queryByText(
+        'Unsupported report format "XLSX". Supported formats are PDF, JSON, and CSV.',
+      ),
+    ).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/report title/i)).toHaveValue('Daily Reconciliation Report');
   });
 });

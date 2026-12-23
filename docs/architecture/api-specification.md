@@ -31,19 +31,21 @@ Every endpoint enforces both **role-based access control (RBAC)** and **resource
 | **Auth** | `POST` | `/api/v1/auth/register` | Public | N/A | Register a new `USER` account. |
 | **Auth** | `POST` | `/api/v1/auth/login` | Public | N/A | Authenticate and receive JWT + refresh token. |
 | **Auth** | `POST` | `/api/v1/auth/refresh` | Public | N/A | Rotate refresh token and issue new access token. |
-| **Auth** | `POST` | `/api/v1/auth/logout` | Authenticated | Self | Revoke current refresh token. |
+| **Auth** | `POST` | `/api/v1/auth/logout` | Public (`permitAll`) | Provided `refreshToken` | Revoke the submitted refresh token hash (returns `204 No Content`). |
 | **Auth** | `GET` | `/api/v1/auth/me` | Authenticated | Self | Get current user profile. |
-| **Jobs** | `POST` | `/api/v1/jobs` | `USER`, `ADMIN` | Self | Create an immediate or delayed job (supports `Idempotency-Key` + payload fingerprint). |
-| **Jobs** | `GET` | `/api/v1/jobs` | `USER`, `ADMIN` | `USER`: own jobs; `ADMIN`: all (optional `userId` filter) | List jobs with filtering & pagination. |
-| **Jobs** | `GET` | `/api/v1/jobs/{jobId}` | `USER`, `ADMIN` | Owner or `ADMIN` | Get sanitized job details. |
+| **Jobs** | `POST` | `/api/v1/jobs` | `USER`, `ADMIN` | Self | Create an immediate or delayed job (rate-limited via `job_create`; supports `Idempotency-Key` + payload fingerprint; returns `201` or `200` on replay). |
+| **Jobs** | `GET` | `/api/v1/jobs` | `USER`, `ADMIN` | `USER`: own jobs; `ADMIN`: all (optional `userId` filter) | List jobs with filtering & pagination (cross-tenant `ADMIN` payloads are recursively redacted). |
+| **Jobs** | `GET` | `/api/v1/jobs/{jobId}` | `USER`, `ADMIN` | Owner or `ADMIN` | Get job details (owners retain full payload; cross-tenant `ADMIN` payloads are recursively redacted). |
 | **Jobs** | `POST` | `/api/v1/jobs/{jobId}/cancel` | `USER`, `ADMIN` | Owner or `ADMIN` | Cancel a `PENDING`, `QUEUED`, or `RETRY_SCHEDULED` job. |
-| **Schedules** | `POST` | `/api/v1/schedules` | `USER`, `ADMIN` | Self | Create a recurring cron schedule (`job_schedules`). |
-| **Schedules** | `GET` | `/api/v1/schedules` | `USER`, `ADMIN` | `USER`: own schedules; `ADMIN`: all | List recurring schedules. |
-| **Schedules** | `GET` | `/api/v1/schedules/{scheduleId}` | `USER`, `ADMIN` | Owner or `ADMIN` | Get recurring schedule details. |
+| **Schedules** | `POST` | `/api/v1/schedules` | `USER`, `ADMIN` | Self | Create a recurring cron schedule (`job_schedules`; rate-limited via `schedule_create` before SSRF DNS checks). |
+| **Schedules** | `GET` | `/api/v1/schedules` | `USER`, `ADMIN` | `USER`: own schedules; `ADMIN`: all | List recurring schedules (cross-tenant `ADMIN` payloads are recursively redacted). |
+| **Schedules** | `GET` | `/api/v1/schedules/{scheduleId}` | `USER`, `ADMIN` | Owner or `ADMIN` | Get recurring schedule details (cross-tenant `ADMIN` payloads are recursively redacted). |
 | **Schedules** | `POST` | `/api/v1/schedules/{scheduleId}/pause` | `USER`, `ADMIN` | Owner or `ADMIN` | Pause a recurring schedule (`is_active = false`). |
 | **Schedules** | `POST` | `/api/v1/schedules/{scheduleId}/resume` | `USER`, `ADMIN` | Owner or `ADMIN` | Resume a schedule and recompute `next_run_at`. |
 | **Schedules** | `DELETE` | `/api/v1/schedules/{scheduleId}` | `USER`, `ADMIN` | Owner or `ADMIN` | Deactivate/delete a recurring schedule (existing spawned jobs remain for audit). |
 | **Executions** | `GET` | `/api/v1/jobs/{jobId}/executions` | `USER`, `ADMIN` | Parent job owner or `ADMIN` | Paginated execution attempts for a job (`attemptNumber DESC`). |
+| **Artifacts** | `GET` | `/api/v1/jobs/{jobId}/artifacts` | `USER`, `ADMIN` | Parent job owner or `ADMIN` | List `READY` artifacts generated for a job (PDF/JSON/CSV; omits storage keys). |
+| **Artifacts** | `GET` | `/api/v1/artifacts/{artifactId}/download` | `USER`, `ADMIN` | Parent job owner or `ADMIN` | Authenticated download stream for a `READY` artifact with `Content-Disposition` and `X-Artifact-Sha256`. |
 | **Logs** | `GET` | `/api/v1/executions/{executionId}/logs` | `USER`, `ADMIN` | Parent job owner or `ADMIN` | Cursor-paginated redacted logs for an execution. |
 | **Dashboard** | `GET` | `/api/v1/dashboard/summary` | `USER`, `ADMIN` | Scoped to `currentUser.id` | User-specific job status counts and active schedule count. |
 | **Admin** | `GET` | `/api/v1/admin/dashboard/summary` | `ADMIN` | Global | System-wide queue depths, job counts, outbox lag, and worker fleet capacity. |
@@ -95,10 +97,16 @@ Every endpoint enforces both **role-based access control (RBAC)** and **resource
     "id": "550e8400-e29b-41d4-a716-446655440000",
     "email": "engineer@runweave.io",
     "fullName": "Alex Rivera",
-    "role": "USER"
+    "role": "USER",
+    "createdAt": "2026-12-08T05:45:00Z"
   }
 }
 ```
+
+#### `POST /api/v1/auth/refresh` & `POST /api/v1/auth/logout`
+Both endpoints are public (`permitAll`) so expired-access-token clients can rotate or revoke a refresh token using `{ "refreshToken": "..." }`:
+- `/refresh` atomically rotates the single-use opaque refresh token and returns a new `AuthResponse`. Reusing a previously rotated or revoked token revokes all active tokens sharing the same `family_id` and returns `401 Unauthorized`.
+- `/logout` marks the matching `refresh_tokens.revoked_at` timestamp (idempotent) and returns `204 No Content`.
 
 ---
 
@@ -135,7 +143,7 @@ Creates an `IMMEDIATE` or `DELAYED` job and writes an `outbox_events` record in 
   }
 }
 ```
-**Response (`201 Created`):**
+**Response (`201 Created`, or `200 OK` on idempotent replay):**
 ```json
 {
   "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
@@ -145,14 +153,24 @@ Creates an `IMMEDIATE` or `DELAYED` job and writes an `outbox_events` record in 
   "priority": "HIGH",
   "status": "QUEUED",
   "scheduleType": "IMMEDIATE",
+  "scheduledAt": null,
+  "nextRunAt": null,
   "maxRetries": 3,
   "retryCount": 0,
   "timeoutMs": 30000,
   "idempotencyKey": "billing-inv-9921",
+  "payload": {
+    "url": "https://api.example.com/webhooks/billing",
+    "method": "POST",
+    "body": {
+      "invoiceId": "inv_9921"
+    }
+  },
   "createdAt": "2026-12-08T05:50:00Z",
   "updatedAt": "2026-12-08T05:50:00Z"
 }
 ```
+> Note: Cross-tenant `ADMIN` reads via `/api/v1/jobs`, `/api/v1/jobs/{jobId}`, `/api/v1/schedules`, and `/api/v1/schedules/{scheduleId}` return recursively redacted `payload` objects (and cross-tenant execution reads redact `resultSummary` and `errorMessage`) without mutating persisted rows.
 
 #### `POST /api/v1/jobs/{jobId}/cancel`
 Cancels a job if `status IN ('PENDING', 'QUEUED', 'RETRY_SCHEDULED')`. Returns `409 Conflict` if `RUNNING`, `COMPLETED`, `DEAD_LETTER`, or `CANCELLED`.
@@ -191,12 +209,24 @@ Cancels a job if `status IN ('PENDING', 'QUEUED', 'RETRY_SCHEDULED')`. Returns `
   "cronExpression": "0 0 2 * * *",
   "timezone": "America/New_York",
   "misfirePolicy": "FIRE_ONCE",
+  "maxRetries": 3,
+  "timeoutMs": 120000,
   "isActive": true,
   "lastRunAt": null,
   "nextRunAt": "2026-12-09T07:00:00Z",
-  "createdAt": "2026-12-08T05:55:00Z"
+  "payload": {
+    "source": "stripe",
+    "batchSize": 500
+  },
+  "createdAt": "2026-12-08T05:55:00Z",
+  "updatedAt": "2026-12-08T05:55:00Z"
 }
 ```
+
+#### `GET /api/v1/jobs/{jobId}/artifacts` & `GET /api/v1/artifacts/{artifactId}/download`
+Parent job owner (`job.createdBy == currentUser.id`) or `ADMIN` only (`403 Forbidden` otherwise; `404 Not Found` if missing or not in `READY` status).
+- `GET /api/v1/jobs/{jobId}/artifacts` returns `READY` artifact descriptors (`id`, `filename`, `contentType`, `format`, `fileSize`, `sha256Checksum`, `status`, `createdAt`) ordered by `createdAt DESC`, omitting `storageKey` and filesystem paths. `STAGED` and `DELETING` artifacts are never exposed.
+- `GET /api/v1/artifacts/{artifactId}/download` streams the `READY` file bytes with `Content-Type`, `Content-Disposition: attachment; filename="..."`, `X-Content-Type-Options: nosniff`, and `X-Artifact-Sha256`.
 
 ---
 
@@ -331,23 +361,6 @@ Returns `404 Not Found` if the DLQ entry does not exist, and `409 Conflict` if t
 ```
 
 #### `GET /api/v1/dashboard/summary` (`USER` & `ADMIN` — User-Scoped)
-Returns metrics strictly for `currentUser.id`:
-```json
-{
-  "userJobCountsByStatus": {
-    "PENDING": 2,
-    "QUEUED": 4,
-    "RUNNING": 1,
-    "RETRY_SCHEDULED": 0,
-    "COMPLETED": 48,
-    "DEAD_LETTER": 1,
-    "CANCELLED": 3
-  },
-  "activeSchedules": 2
-}
-```
-
-#### `GET /api/v1/dashboard/summary`
 Returns dashboard metrics scoped strictly to the authenticated user (`job.createdBy == currentUser.id` / `schedule.createdBy == currentUser.id`).
 Never accepts a `userId` query parameter and never exposes global worker, outbox, DLQ, or other users' metrics (even for `ADMIN`).
 All `JobStatus` enum keys are always present (defaulting to `0`).
@@ -597,8 +610,9 @@ Manually transitions an eligible `FAILED` outbox event back to `PENDING` for asy
 
 | HTTP Status | Scenario |
 | :--- | :--- |
-| `400 Bad Request` | Bean validation failure, invalid cron/timezone, SSRF-blocked webhook URL. |
-| `401 Unauthorized` | Missing, expired, or invalid JWT access token. |
-| `403 Forbidden` | Non-admin accessing `/api/v1/workers`, `/api/v1/dlq`, `/api/v1/admin/**`, or accessing another user's job/schedule/logs. |
-| `404 Not Found` | Resource does not exist. |
-| `409 Conflict` | Invalid state transition, `Idempotency-Key` payload mismatch, or retrying an already reprocessed DLQ entry. |
+| `400 Bad Request` | Bean validation failure, malformed JSON, invalid cron/timezone, invalid sort/pagination parameter, payload depth/size violation, or SSRF-blocked webhook URL. |
+| `401 Unauthorized` | Missing, expired, or invalid JWT access token, or invalid/reused refresh token. |
+| `403 Forbidden` | Non-admin accessing `/api/v1/workers`, `/api/v1/dlq`, `/api/v1/admin/**`, or accessing another user's job/schedule/artifact/logs. |
+| `404 Not Found` | Resource does not exist (or artifact is not `READY`). |
+| `409 Conflict` | Invalid state transition, `Idempotency-Key` payload mismatch, optimistic locking conflict, unique constraint conflict, or retrying an already reprocessed DLQ entry. |
+| `429 Too Many Requests` | Per-IP auth rate limit (`auth_register`, `auth_login`, `auth_refresh`) or per-user creation rate limit (`job_create`, `schedule_create`) exceeded; includes `Retry-After` header. |

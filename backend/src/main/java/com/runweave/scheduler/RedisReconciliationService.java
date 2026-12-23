@@ -11,7 +11,10 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 
 @Component
 @Profile({"scheduler", "all"})
@@ -38,6 +41,8 @@ public class RedisReconciliationService {
         int staleSeconds = properties.scheduler().effectiveReconcileStaleSeconds();
         Instant staleCutoff = Instant.now().minusSeconds(staleSeconds);
 
+        pruneStaleRedisEntries(batchSize);
+
         List<Job> staleJobs = jobRepository.findStaleQueuedJobsForReconciliation(staleCutoff, batchSize);
         if (staleJobs.isEmpty()) {
             return 0;
@@ -59,5 +64,37 @@ public class RedisReconciliationService {
             log.info("Reconciled {} stale QUEUED job(s) back into Redis", restored);
         }
         return restored;
+    }
+
+    int pruneStaleRedisEntries(int batchSize) {
+        int pruned = 0;
+        try {
+            Set<UUID> queuedCandidates = redisQueueService.sampleQueuedIds(batchSize);
+            if (queuedCandidates != null && !queuedCandidates.isEmpty()) {
+                Set<UUID> stillQueued = new HashSet<>(jobRepository.findQueuedUnclaimedIds(queuedCandidates));
+                for (UUID candidate : queuedCandidates) {
+                    if (!stillQueued.contains(candidate) && redisQueueService.removeQueued(candidate)) {
+                        pruned++;
+                    }
+                }
+            }
+
+            Set<UUID> delayedCandidates = redisQueueService.sampleDelayedIds(batchSize);
+            if (delayedCandidates != null && !delayedCandidates.isEmpty()) {
+                Set<UUID> stillDelayed = new HashSet<>(jobRepository.findDelayedOrRetryIds(delayedCandidates));
+                for (UUID candidate : delayedCandidates) {
+                    if (!stillDelayed.contains(candidate) && redisQueueService.removeDelayed(candidate)) {
+                        pruned++;
+                    }
+                }
+            }
+
+            if (pruned > 0) {
+                log.info("Pruned {} stale Redis queue/delayed entry(ies)", pruned);
+            }
+        } catch (Exception ex) {
+            log.warn("Redis stale-entry pruning aborted due to error (pruned={}): {}", pruned, ex.getMessage());
+        }
+        return pruned;
     }
 }

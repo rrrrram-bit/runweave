@@ -139,13 +139,79 @@ class RedisReconciliationIntegrationTest {
         assertThat(unchanged.getStatus()).isEqualTo(JobStatus.QUEUED);
     }
 
+    @Test
+    void prunesStaleCompletedCancelledAndRunningEntriesWithoutDroppingValidQueuedJobs() {
+        Job validQueued = createStaleQueuedJob("valid-queued", JobPriority.HIGH);
+        Job completedJob = createJobWithStatus("completed-job", JobStatus.COMPLETED, JobPriority.NORMAL);
+        Job cancelledJob = createJobWithStatus("cancelled-job", JobStatus.CANCELLED, JobPriority.LOW);
+        Job runningJob = createJobWithStatus("running-job", JobStatus.RUNNING, JobPriority.CRITICAL);
+        Job validDelayed = createJobWithStatus("valid-delayed", JobStatus.RETRY_SCHEDULED, JobPriority.NORMAL);
+        UUID deletedId = UUID.randomUUID();
+
+        // Accumulate stale entries + valid entry in Redis ready & delayed structures
+        assertThat(redisQueueService.atomicEnqueueReady(validQueued.getId(), JobPriority.HIGH)).isTrue();
+        assertThat(redisQueueService.atomicEnqueueReady(completedJob.getId(), JobPriority.NORMAL)).isTrue();
+        assertThat(redisQueueService.atomicEnqueueReady(cancelledJob.getId(), JobPriority.LOW)).isTrue();
+        assertThat(redisQueueService.atomicEnqueueReady(runningJob.getId(), JobPriority.CRITICAL)).isTrue();
+        assertThat(redisQueueService.atomicEnqueueReady(deletedId, JobPriority.NORMAL)).isTrue();
+
+        long futureMs = System.currentTimeMillis() + 60_000L;
+        redisQueueService.addDelayed(validDelayed.getId(), futureMs);
+        redisQueueService.addDelayed(completedJob.getId(), futureMs);
+
+        // Sweeping prunes stale entries while preserving valid QUEUED & RETRY_SCHEDULED entries
+        reconciliationService.reconcileStaleQueuedJobs();
+
+        assertThat(redisTemplate.opsForSet().members(RedisKeys.QUEUED_SET))
+                .containsExactly(validQueued.getId().toString());
+        assertThat(redisTemplate.opsForList().range(RedisKeys.readyQueue(JobPriority.HIGH), 0, -1))
+                .containsExactly(validQueued.getId().toString());
+        assertThat(redisTemplate.opsForList().range(RedisKeys.readyQueue(JobPriority.NORMAL), 0, -1)).isEmpty();
+        assertThat(redisTemplate.opsForList().range(RedisKeys.readyQueue(JobPriority.LOW), 0, -1)).isEmpty();
+        assertThat(redisTemplate.opsForList().range(RedisKeys.readyQueue(JobPriority.CRITICAL), 0, -1)).isEmpty();
+
+        assertThat(redisTemplate.opsForZSet().score(RedisKeys.DELAYED_QUEUE, completedJob.getId().toString())).isNull();
+        assertThat(redisTemplate.opsForZSet().score(RedisKeys.DELAYED_QUEUE, validDelayed.getId().toString())).isNotNull();
+
+        // Now if runningJob retries and returns to stale QUEUED, it is no longer blocked in QUEUED_SET and reconciles cleanly
+        jdbcTemplate.update(
+                "UPDATE jobs SET status = 'QUEUED', active_execution_id = NULL, updated_at = clock_timestamp() - INTERVAL '120 seconds' WHERE id = ?",
+                runningJob.getId()
+        );
+        int restored = reconciliationService.reconcileStaleQueuedJobs();
+        assertThat(restored).isEqualTo(1);
+        assertThat(redisTemplate.opsForList().range(RedisKeys.readyQueue(JobPriority.CRITICAL), 0, -1))
+                .containsExactly(runningJob.getId().toString());
+    }
+
+    @Test
+    void pruningSamplesAcrossLowerPrioritiesAndListTailsWhenCriticalHeadExceedsBatchSize() {
+        // Fill CRITICAL with more valid QUEUED jobs than batchSize (100) so head-only scanning would starve LOW/tails
+        for (int i = 0; i < 120; i++) {
+            Job criticalQueued = createStaleQueuedJob("critical-queued-" + i, JobPriority.CRITICAL);
+            assertThat(redisQueueService.atomicEnqueueReady(criticalQueued.getId(), JobPriority.CRITICAL)).isTrue();
+        }
+        Job staleLowCompleted = createJobWithStatus("low-completed-stale", JobStatus.COMPLETED, JobPriority.LOW);
+        assertThat(redisQueueService.atomicEnqueueReady(staleLowCompleted.getId(), JobPriority.LOW)).isTrue();
+
+        reconciliationService.pruneStaleRedisEntries(100);
+
+        assertThat(redisTemplate.opsForSet().isMember(RedisKeys.QUEUED_SET, staleLowCompleted.getId().toString()))
+                .isFalse();
+        assertThat(redisTemplate.opsForList().range(RedisKeys.readyQueue(JobPriority.LOW), 0, -1)).isEmpty();
+    }
+
     private Job createStaleQueuedJob(String name, JobPriority priority) {
+        return createJobWithStatus(name, JobStatus.QUEUED, priority);
+    }
+
+    private Job createJobWithStatus(String name, JobStatus status, JobPriority priority) {
         Job j = new Job();
         j.setCreatedBy(testUser.getId());
         j.setName(name);
         j.setJobType(JobType.DATA_SYNC);
         j.setPriority(priority);
-        j.setStatus(JobStatus.QUEUED);
+        j.setStatus(status);
         j.setScheduleType(ScheduleType.IMMEDIATE);
         j.setPayload(Map.of("k", "v"));
         j = jobRepository.save(j);

@@ -8,11 +8,14 @@ export interface StatusBadgeProps {
 
 const STATUS_TONE_MAP: Record<string, StatusTone> = {
   COMPLETED: 'success',
+  SUCCEEDED: 'success',
   PUBLISHED: 'success',
+  READY: 'success',
   ACTIVE: 'success',
   UP: 'success',
   RUNNING: 'running',
   PROCESSING: 'running',
+  STAGED: 'warning',
   QUEUED: 'warning',
   PENDING: 'warning',
   RETRY_SCHEDULED: 'warning',

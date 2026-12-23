@@ -3,6 +3,8 @@ package com.runweave.worker.handler.webhook;
 import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpEntity;
+import org.apache.hc.core5.io.CloseMode;
+import org.apache.hc.core5.io.ModalCloseable;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -45,8 +47,9 @@ public final class WebhookResponseReader {
 
         HttpEntity entity = response.getEntity();
         if (entity != null) {
-            try (InputStream in = entity.getContent()) {
-                if (in != null) {
+            InputStream in = entity.getContent();
+            if (in != null) {
+                try {
                     byte[] buffer = new byte[DRAIN_BUFFER_SIZE];
                     long maxAllowedRead = (long) maxBodyBytes + 1L;
                     while (bytesRead < maxAllowedRead) {
@@ -60,6 +63,15 @@ public final class WebhookResponseReader {
                             overflow = true;
                             break;
                         }
+                    }
+                } finally {
+                    if (overflow && response instanceof ModalCloseable modalCloseable) {
+                        // Do not call in.close() or allow HttpClient5 to run EntityUtils.consume() on overflow:
+                        // ContentLengthInputStream.close()/ChunkedInputStream.close() drain the entire body to EOF.
+                        modalCloseable.close(CloseMode.IMMEDIATE);
+                        response.setEntity(null);
+                    } else {
+                        in.close();
                     }
                 }
             }

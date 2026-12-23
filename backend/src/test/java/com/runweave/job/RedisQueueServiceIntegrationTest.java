@@ -240,4 +240,35 @@ class RedisQueueServiceIntegrationTest {
         assertThat(redisTemplate.opsForSet().size(RedisKeys.QUEUED_SET)).isZero();
         assertThat(redisQueueService.atomicPopReady()).isEmpty();
     }
+
+    @Test
+    void removeQueuedAndDelayedCleanlyPurgesStaleAndMalformedEntriesWithoutLosingLiveJobs() {
+        UUID staleId = UUID.randomUUID();
+        UUID keepId = UUID.randomUUID();
+
+        assertThat(redisQueueService.atomicEnqueueReady(staleId, JobPriority.HIGH)).isTrue();
+        assertThat(redisQueueService.atomicEnqueueReady(keepId, JobPriority.HIGH)).isTrue();
+        redisQueueService.addDelayed(staleId, System.currentTimeMillis() + 60_000L);
+        redisQueueService.addDelayed(keepId, System.currentTimeMillis() + 60_000L);
+
+        // Corrupt entry in ready queue / set
+        redisTemplate.opsForSet().add(RedisKeys.QUEUED_SET, "not-a-uuid");
+        redisTemplate.opsForList().rightPush(RedisKeys.readyQueue(JobPriority.LOW), "not-a-uuid");
+
+        var sampled = redisQueueService.sampleQueuedIds(10);
+        assertThat(sampled).containsExactlyInAnyOrder(staleId, keepId);
+        assertThat(redisTemplate.opsForSet().isMember(RedisKeys.QUEUED_SET, "not-a-uuid")).isFalse();
+        assertThat(redisTemplate.opsForList().range(RedisKeys.readyQueue(JobPriority.LOW), 0, -1)).isEmpty();
+
+        assertThat(redisQueueService.removeQueued(staleId)).isTrue();
+        assertThat(redisQueueService.removeDelayed(staleId)).isTrue();
+        assertThat(redisTemplate.opsForSet().isMember(RedisKeys.QUEUED_SET, staleId.toString())).isFalse();
+        assertThat(redisTemplate.opsForList().range(RedisKeys.readyQueue(JobPriority.HIGH), 0, -1))
+                .containsExactly(keepId.toString());
+        assertThat(redisTemplate.opsForZSet().score(RedisKeys.DELAYED_QUEUE, staleId.toString())).isNull();
+        assertThat(redisTemplate.opsForZSet().score(RedisKeys.DELAYED_QUEUE, keepId.toString())).isNotNull();
+
+        // Re-enqueue works once stale membership was removed
+        assertThat(redisQueueService.atomicEnqueueReady(staleId, JobPriority.CRITICAL)).isTrue();
+    }
 }

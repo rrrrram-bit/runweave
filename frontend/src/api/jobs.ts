@@ -1,5 +1,6 @@
-import { apiRequest } from './client';
+import { apiBlobRequest, apiRequest } from './client';
 import type {
+  ArtifactResponse,
   CreateJobRequest,
   JobExecutionsPage,
   JobLogsPage,
@@ -62,6 +63,7 @@ export const jobKeys = {
   detail: (jobId: string) => [...jobKeys.details(), jobId] as const,
   executions: (jobId: string, page = 0) =>
     [...jobKeys.detail(jobId), 'executions', page] as const,
+  artifacts: (jobId: string) => [...jobKeys.detail(jobId), 'artifacts'] as const,
   logs: (executionId: string) => ['executions', executionId, 'logs'] as const,
 };
 
@@ -131,5 +133,37 @@ export function fetchExecutionLogs(
   return apiRequest<JobLogsPage>(
     `/v1/executions/${encodeURIComponent(executionId)}/logs?${search.toString()}`,
   );
+}
+
+export function fetchJobArtifacts(jobId: string): Promise<ArtifactResponse[]> {
+  return apiRequest<ArtifactResponse[]>(`/v1/jobs/${encodeURIComponent(jobId)}/artifacts`);
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  anchor.rel = 'noopener';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  try {
+    anchor.click();
+  } finally {
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export async function downloadJobArtifact(
+  artifactId: string,
+  fallbackFilename = 'artifact',
+): Promise<{ filename: string }> {
+  const { blob, filename } = await apiBlobRequest(
+    `/v1/artifacts/${encodeURIComponent(artifactId)}/download`,
+  );
+  const resolvedFilename = filename || fallbackFilename;
+  triggerBlobDownload(blob, resolvedFilename);
+  return { filename: resolvedFilename };
 }
 

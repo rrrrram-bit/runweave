@@ -176,15 +176,15 @@ public class JobLeaseRenewalManager implements AutoCloseable {
         }
 
         long safetyWindowNanos = TimeUnit.MILLISECONDS.toNanos(properties.worker().effectiveLeaseSafetyWindowMs());
-        long renewalIntervalMs = properties.worker().effectiveLeaseRenewalIntervalMs();
+        long renewalIntervalNanos = TimeUnit.MILLISECONDS.toNanos(properties.worker().effectiveLeaseRenewalIntervalMs());
 
         ActiveRenewalHandle handle = new ActiveRenewalHandle(
-                claim, executionControl, safetyWindowNanos);
+                claim, executionControl, safetyWindowNanos, renewalIntervalNanos);
 
         try {
             // Immediate synchronous renewal confirms ownership before handler starts
-            boolean keepScheduling = handle.performRenewalStep(true);
-            if (!keepScheduling || executionControl.isCancelled()) {
+            RenewalOutcome initialOutcome = handle.performRenewalStep(true);
+            if (!initialOutcome.continueRenewing() || executionControl.isCancelled()) {
                 handle.close();
                 return LeaseRenewalHandle.noop();
             }
@@ -192,18 +192,7 @@ public class JobLeaseRenewalManager implements AutoCloseable {
             AutoCloseable cancelReg = executionControl.onCancel(handle::stopScheduling);
             handle.setCancelListenerRegistration(cancelReg);
 
-            try {
-                ScheduledFuture<?> future = scheduler.scheduleWithFixedDelay(
-                        handle::scheduledTick,
-                        renewalIntervalMs,
-                        renewalIntervalMs,
-                        TimeUnit.MILLISECONDS
-                );
-                handle.setFuture(future);
-            } catch (RejectedExecutionException ex) {
-                log.warn("Lease renewal scheduler rejected task for job {} execution {}",
-                        claim.jobId(), claim.executionId());
-                executionControl.cancel(CancellationReason.LEASE_LOST);
+            if (!handle.scheduleNext(initialOutcome.nextDelayNanos())) {
                 handle.close();
                 return LeaseRenewalHandle.noop();
             }
@@ -231,7 +220,7 @@ public class JobLeaseRenewalManager implements AutoCloseable {
         }
     }
 
-    private void mirrorLeaseToRedisQuietly(ClaimedJob claim, Instant newExpiry) {
+    private void mirrorLeaseToRedisQuietly(ClaimedJob claim, Instant newExpiry, boolean removeQueued) {
         if (redisMirrorExecutor.isShutdown()) {
             return;
         }
@@ -240,6 +229,14 @@ public class JobLeaseRenewalManager implements AutoCloseable {
         long expiresAtEpochMs = newExpiry.toEpochMilli();
         try {
             redisMirrorExecutor.execute(() -> {
+                if (removeQueued) {
+                    try {
+                        redisQueueService.removeQueued(jobId);
+                    } catch (Exception ex) {
+                        log.warn("Best-effort Redis queued cleanup failed for job {}: {}",
+                                jobId, ex.getClass().getSimpleName());
+                    }
+                }
                 try {
                     redisQueueService.registerLease(jobId, executionId, expiresAtEpochMs);
                 } catch (Exception ex) {
@@ -249,6 +246,27 @@ public class JobLeaseRenewalManager implements AutoCloseable {
             });
         } catch (RejectedExecutionException ex) {
             log.debug("Skipped best-effort Redis lease mirror for job {} execution {}: {}",
+                    jobId, executionId, ex.getClass().getSimpleName());
+        }
+    }
+
+    public void removeLeaseMirrorQuietly(ClaimedJob claim) {
+        if (claim == null || redisMirrorExecutor.isShutdown()) {
+            return;
+        }
+        var jobId = claim.jobId();
+        var executionId = claim.executionId();
+        try {
+            redisMirrorExecutor.execute(() -> {
+                try {
+                    redisQueueService.removeLease(jobId, executionId);
+                } catch (Exception ex) {
+                    log.warn("Best-effort Redis lease removal failed for job {} execution {}: {}",
+                            jobId, executionId, ex.getClass().getSimpleName());
+                }
+            });
+        } catch (RejectedExecutionException ex) {
+            log.debug("Skipped best-effort Redis lease removal for job {} execution {}: {}",
                     jobId, executionId, ex.getClass().getSimpleName());
         }
     }
@@ -288,10 +306,21 @@ public class JobLeaseRenewalManager implements AutoCloseable {
         }
     }
 
+    private record RenewalOutcome(boolean continueRenewing, long nextDelayNanos) {
+        static RenewalOutcome stop() {
+            return new RenewalOutcome(false, 0L);
+        }
+
+        static RenewalOutcome scheduleAfter(long delayNanos) {
+            return new RenewalOutcome(true, Math.max(1L, delayNanos));
+        }
+    }
+
     private final class ActiveRenewalHandle implements LeaseRenewalHandle {
         private ClaimedJob claim;
         private ExecutionControl executionControl;
         private final long safetyWindowNanos;
+        private final long renewalIntervalNanos;
         private volatile long lastConfirmedNanos;
         private volatile boolean confirmedOnce = false;
         private final AtomicBoolean closed = new AtomicBoolean(false);
@@ -303,17 +332,41 @@ public class JobLeaseRenewalManager implements AutoCloseable {
         ActiveRenewalHandle(
                 ClaimedJob claim,
                 ExecutionControl executionControl,
-                long safetyWindowNanos
+                long safetyWindowNanos,
+                long renewalIntervalNanos
         ) {
             this.claim = claim;
             this.executionControl = executionControl;
             this.safetyWindowNanos = safetyWindowNanos;
+            this.renewalIntervalNanos = renewalIntervalNanos;
         }
 
-        void setFuture(ScheduledFuture<?> future) {
-            this.future = future;
-            if (closed.get() && future != null) {
-                future.cancel(false);
+        boolean scheduleNext(long delayNanos) {
+            synchronized (inFlightLock) {
+                ClaimedJob currentClaim = this.claim;
+                ExecutionControl currentControl = this.executionControl;
+                if (closed.get() || currentClaim == null || currentControl == null
+                        || currentControl.isExpired() || currentControl.isCancelled()) {
+                    return false;
+                }
+                try {
+                    ScheduledFuture<?> nextFuture = scheduler.schedule(
+                            this::scheduledTick,
+                            Math.max(1L, delayNanos),
+                            TimeUnit.NANOSECONDS
+                    );
+                    this.future = nextFuture;
+                    if (closed.get() || currentControl.isCancelled()) {
+                        nextFuture.cancel(false);
+                        return false;
+                    }
+                    return true;
+                } catch (RejectedExecutionException ex) {
+                    log.warn("Lease renewal scheduler rejected task for job {} execution {}",
+                            currentClaim.jobId(), currentClaim.executionId());
+                    currentControl.cancel(CancellationReason.LEASE_LOST);
+                    return false;
+                }
             }
         }
 
@@ -339,22 +392,23 @@ public class JobLeaseRenewalManager implements AutoCloseable {
             if (closed.get()) {
                 return;
             }
-            boolean keepGoing = false;
-            try {
-                keepGoing = performRenewalStep(false);
-            } finally {
-                if (!keepGoing) {
-                    stopScheduling();
-                }
+            RenewalOutcome outcome = performRenewalStep(false);
+            if (!outcome.continueRenewing()) {
+                stopScheduling();
+                return;
+            }
+            if (!scheduleNext(outcome.nextDelayNanos())) {
+                stopScheduling();
             }
         }
 
-        boolean performRenewalStep(boolean initialAttempt) {
+        RenewalOutcome performRenewalStep(boolean initialAttempt) {
             synchronized (inFlightLock) {
                 ClaimedJob currentClaim = this.claim;
                 ExecutionControl currentControl = this.executionControl;
-                if (closed.get() || currentClaim == null || currentControl == null || currentControl.isCancelled()) {
-                    return false;
+                if (closed.get() || currentClaim == null || currentControl == null
+                        || currentControl.isExpired() || currentControl.isCancelled()) {
+                    return RenewalOutcome.stop();
                 }
 
                 long renewalStartedNanos = nanoTimeSource.getAsLong();
@@ -371,49 +425,63 @@ public class JobLeaseRenewalManager implements AutoCloseable {
                             ));
 
                     if (renewedExpiry != null && renewedExpiry.isPresent()) {
-                        long elapsedNanos = nanoTimeSource.getAsLong() - renewalStartedNanos;
-                        if (elapsedNanos >= safetyWindowNanos) {
+                        if (currentControl.isExpired() || currentControl.isCancelled()) {
+                            return RenewalOutcome.stop();
+                        }
+                        long finishNanos = nanoTimeSource.getAsLong();
+                        long elapsedSinceStartNanos = finishNanos - renewalStartedNanos;
+                        if (elapsedSinceStartNanos >= safetyWindowNanos) {
                             log.warn("Lease renewal exceeded safety window for job {} execution {} (elapsed={}ms); cancelling",
                                     currentClaim.jobId(), currentClaim.executionId(),
-                                    TimeUnit.NANOSECONDS.toMillis(elapsedNanos));
+                                    TimeUnit.NANOSECONDS.toMillis(elapsedSinceStartNanos));
                             currentControl.cancel(CancellationReason.LEASE_LOST);
-                            return false;
+                            return RenewalOutcome.stop();
                         }
                         lastConfirmedNanos = renewalStartedNanos;
                         confirmedOnce = true;
                         log.debug("Renewed lease for job {} execution {} epoch {}",
                                 currentClaim.jobId(), currentClaim.executionId(), currentClaim.leaseEpoch());
-                        mirrorLeaseToRedisQuietly(currentClaim, renewedExpiry.get());
-                        return true;
+                        mirrorLeaseToRedisQuietly(currentClaim, renewedExpiry.get(), initialAttempt);
+                        long remainingSafetyNanos = (lastConfirmedNanos + safetyWindowNanos) - finishNanos;
+                        long nextDelayNanos = Math.min(renewalIntervalNanos, remainingSafetyNanos);
+                        return RenewalOutcome.scheduleAfter(nextDelayNanos);
                     }
 
                     log.warn("Confirmed lease loss for job {} execution {} worker {} epoch {}",
                             currentClaim.jobId(), currentClaim.executionId(),
                             currentClaim.workerId(), currentClaim.leaseEpoch());
                     currentControl.cancel(CancellationReason.LEASE_LOST);
-                    return false;
+                    return RenewalOutcome.stop();
                 } catch (DataAccessException | TransactionException ex) {
                     if (initialAttempt || !confirmedOnce) {
                         log.warn("Initial lease confirmation failed for job {} execution {} ({}); failing closed",
                                 currentClaim.jobId(), currentClaim.executionId(), ex.getClass().getSimpleName());
                         currentControl.cancel(CancellationReason.LEASE_LOST);
-                        return false;
+                        return RenewalOutcome.stop();
                     }
-                    long elapsedNanos = nanoTimeSource.getAsLong() - lastConfirmedNanos;
-                    if (elapsedNanos >= safetyWindowNanos) {
+                    long failureNanos = nanoTimeSource.getAsLong();
+                    long remainingSafetyNanos = (lastConfirmedNanos + safetyWindowNanos) - failureNanos;
+                    if (remainingSafetyNanos <= 0L) {
                         log.warn("Lease renewal safety cutoff exceeded for job {} execution {} after transient {}: cancelling",
                                 currentClaim.jobId(), currentClaim.executionId(), ex.getClass().getSimpleName());
                         currentControl.cancel(CancellationReason.LEASE_LOST);
-                        return false;
+                        return RenewalOutcome.stop();
                     }
-                    log.warn("Transient lease renewal failure for job {} execution {} ({}); will retry within safety window",
-                            currentClaim.jobId(), currentClaim.executionId(), ex.getClass().getSimpleName());
-                    return true;
+                    if (currentControl.isExpired() || currentControl.isCancelled()) {
+                        return RenewalOutcome.stop();
+                    }
+                    // Retry promptly within the remaining safety window rather than waiting a full interval past expiry
+                    long nextDelayNanos = Math.min(renewalIntervalNanos, Math.max(1L, remainingSafetyNanos / 2L));
+                    log.warn("Transient lease renewal failure for job {} execution {} ({}); retrying in {}ms (remainingSafety={}ms)",
+                            currentClaim.jobId(), currentClaim.executionId(), ex.getClass().getSimpleName(),
+                            TimeUnit.NANOSECONDS.toMillis(nextDelayNanos),
+                            TimeUnit.NANOSECONDS.toMillis(remainingSafetyNanos));
+                    return RenewalOutcome.scheduleAfter(nextDelayNanos);
                 } catch (RuntimeException ex) {
                     log.error("Unexpected lease renewal error for job {} execution {} ({}): failing closed",
                             currentClaim.jobId(), currentClaim.executionId(), ex.getClass().getSimpleName());
                     currentControl.cancel(CancellationReason.LEASE_LOST);
-                    return false;
+                    return RenewalOutcome.stop();
                 } catch (Error err) {
                     try {
                         currentControl.cancel(CancellationReason.LEASE_LOST);

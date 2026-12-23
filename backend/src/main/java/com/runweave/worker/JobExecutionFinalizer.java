@@ -2,8 +2,10 @@ package com.runweave.worker;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.runweave.artifact.ArtifactRepository;
 import com.runweave.common.domain.ExecutionStatus;
 import com.runweave.common.domain.JobStatus;
+import com.runweave.common.domain.JobType;
 import com.runweave.common.security.LogRedactor;
 import com.runweave.dlq.DeadLetterJob;
 import com.runweave.dlq.DeadLetterJobRepository;
@@ -43,6 +45,7 @@ public class JobExecutionFinalizer {
     private final JobLeaseService jobLeaseService;
     private final OutboxPublisher outboxPublisher;
     private final DeadLetterJobRepository deadLetterJobRepository;
+    private final ArtifactRepository artifactRepository;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate txTemplate;
 
@@ -53,6 +56,7 @@ public class JobExecutionFinalizer {
             JobLeaseService jobLeaseService,
             OutboxPublisher outboxPublisher,
             DeadLetterJobRepository deadLetterJobRepository,
+            ArtifactRepository artifactRepository,
             ObjectMapper objectMapper,
             PlatformTransactionManager transactionManager
     ) {
@@ -64,6 +68,8 @@ public class JobExecutionFinalizer {
         this.outboxPublisher = Objects.requireNonNull(outboxPublisher, "outboxPublisher must not be null");
         this.deadLetterJobRepository = Objects.requireNonNull(
                 deadLetterJobRepository, "deadLetterJobRepository must not be null");
+        this.artifactRepository = Objects.requireNonNull(
+                artifactRepository, "artifactRepository must not be null");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
         this.txTemplate = new TransactionTemplate(
                 Objects.requireNonNull(transactionManager, "transactionManager must not be null"));
@@ -102,6 +108,14 @@ public class JobExecutionFinalizer {
                 claim.jobId(), claim.executionId(), claim.workerId(),
                 claim.leaseEpoch(), claim.leaseToken());
         requireSingleRow(jobUpdated, "markCompletedFenced", claim);
+
+        int promotedArtifacts = artifactRepository.promoteStagedToReady(claim.executionId(), claim.jobId());
+        if (locked.job().getJobType() == JobType.REPORT_GENERATION && promotedArtifacts != 1) {
+            throw new IllegalStateException(
+                    "Expected exactly 1 staged artifact to promote for REPORT_GENERATION job "
+                            + claim.jobId() + " execution " + claim.executionId()
+                            + " but promoted " + promotedArtifacts);
+        }
 
         int workerUpdated = workerRepository.releaseCapacity(claim.workerId());
         requireSingleRow(workerUpdated, "releaseCapacity", claim);
@@ -151,7 +165,7 @@ public class JobExecutionFinalizer {
             DeadLetterJob dlq = new DeadLetterJob();
             dlq.setJobId(job.getId());
             dlq.setLastExecutionId(claim.executionId());
-            dlq.setJobSnapshot(buildJobSnapshot(job));
+            dlq.setJobSnapshot(JobLeaseService.buildRedactedJobSnapshot(job));
             dlq.setFailureReason(sanitizedError);
             dlq.setStackTrace(null);
             dlq.setTotalAttempts(claim.attemptNumber());
@@ -241,20 +255,6 @@ public class JobExecutionFinalizer {
         return redacted.length() > MAX_ERROR_MESSAGE_LENGTH
                 ? redacted.substring(0, MAX_ERROR_MESSAGE_LENGTH)
                 : redacted;
-    }
-
-    private static Map<String, Object> buildJobSnapshot(Job job) {
-        Map<String, Object> snapshot = new LinkedHashMap<>();
-        snapshot.put("jobId", job.getId().toString());
-        snapshot.put("name", job.getName());
-        snapshot.put("jobType", job.getJobType().name());
-        snapshot.put("priority", job.getPriority().name());
-        snapshot.put("scheduleType", job.getScheduleType().name());
-        snapshot.put("maxRetries", job.getMaxRetries());
-        snapshot.put("retryCount", job.getRetryCount());
-        snapshot.put("timeoutMs", job.getTimeoutMs());
-        snapshot.put("payload", job.getPayload() != null ? job.getPayload() : Map.of());
-        return snapshot;
     }
 
     private record LockedContext(Job job, Worker worker, JobExecution execution) {}

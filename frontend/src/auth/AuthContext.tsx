@@ -59,6 +59,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const channelRef = useRef<BroadcastChannel | null>(null);
 
   const clearLocalSession = useCallback(() => {
+    void queryClient.cancelQueries();
     clearAuthTokens();
     setUser(null);
     queryClient.clear();
@@ -170,6 +171,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     const refreshToken = getStoredRefreshToken();
+    clearLocalSession();
+    broadcastEvent('LOGOUT');
     try {
       if (refreshToken) {
         await logoutUser({ refreshToken });
@@ -177,8 +180,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Clear local session regardless of backend network outcome
     } finally {
-      clearLocalSession();
-      broadcastEvent('LOGOUT');
       navigate('/login', { replace: true });
     }
   }, [clearLocalSession, broadcastEvent, navigate]);

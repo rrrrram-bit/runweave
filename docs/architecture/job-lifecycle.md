@@ -69,14 +69,14 @@ To avoid holding PostgreSQL row locks across network calls to Redis, the Outbox 
        SELECT id FROM outbox_events
        WHERE status = 'PENDING' AND next_attempt_at <= clock_timestamp()
        ORDER BY created_at ASC
-       LIMIT 100
+       LIMIT 10
        FOR UPDATE SKIP LOCKED
    )
    UPDATE outbox_events
    SET status = 'PROCESSING',
        claim_token = gen_random_uuid(),
        locked_by = :dispatcherId,
-       locked_until = clock_timestamp() + INTERVAL '30 seconds'
+       locked_until = clock_timestamp() + INTERVAL '120 seconds'
    WHERE id IN (SELECT id FROM claimed)
    RETURNING *;
    ```
@@ -85,7 +85,7 @@ To avoid holding PostgreSQL row locks across network calls to Redis, the Outbox 
    For each claimed event, the dispatcher calls Redis (using the atomic enqueue Lua script for `READY`/`REPLAY` events or `ZADD runweave:queue:delayed` for `DELAYED` events).
 3. **Finalize Transaction (`TX2`)**:
    - **Success**: `UPDATE outbox_events SET status = 'PUBLISHED', published_at = clock_timestamp(), claim_token = NULL, locked_by = NULL, locked_until = NULL WHERE id = :id AND status = 'PROCESSING' AND locked_by = :dispatcherId AND claim_token = :claimToken`.
-   - **Failure**: Increment `retry_count`. If `retry_count < max_retries`, reset `status = 'PENDING'` with exponential backoff on `next_attempt_at` and `last_error`; otherwise set `status = 'FAILED'` and emit `runweave.outbox.permanently_failed`. Always require `AND claim_token = :claimToken` and clear `claim_token = NULL, locked_by = NULL, locked_until = NULL`.
+   - **Failure**: Increment `retry_count`. If `retry_count < max_retries`, reset `status = 'PENDING'` with exponential backoff on `next_attempt_at` and `last_error`; otherwise set `status = 'FAILED'`. Each failed dispatch update increments the `runweave.outbox.dispatch.failures` Micrometer counter, and `RunWeaveMetrics` reports `FAILED` totals via `runweave.outbox.events{status="FAILED"}`. Always require `AND claim_token = :claimToken` and clear `claim_token = NULL, locked_by = NULL, locked_until = NULL`.
 
 ### 3.3 Expired `PROCESSING` Recovery & Admin Recovery
 - Every `15s`, a recovery sweep resets expired claims (`status = 'PROCESSING' AND locked_until <= clock_timestamp()`) back to `PENDING` (incrementing `retry_count`, or `FAILED` if exhausted) and clears `claim_token = NULL`, `locked_by = NULL`, `locked_until = NULL`.
@@ -95,20 +95,13 @@ To avoid holding PostgreSQL row locks across network calls to Redis, the Outbox 
 
 ---
 
-## 4. Redis Queue Deduplication, Promotion & Reconciliation
+## 4. Redis Queue Maintenance, Promotion & Reconciliation
 
-### 4.1 Atomic Enqueue & Dequeue Contracts
-All producers (**Outbox Dispatcher** and **Reconciliation**) use the **same atomic Enqueue Lua script**:
-- **Enqueue Lua Script** (`KEYS[1] = runweave:queue:queued_set`, `KEYS[2] = runweave:queue:ready:{priority}`, `ARGV[1] = jobId`):
-  1. `if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 1 then return 0 end`
-  2. `redis.call('SADD', KEYS[1], ARGV[1])`
-  3. `redis.call('RPUSH', KEYS[2], ARGV[1])`
-  4. `return 1`
-- **Dequeue Lua Script** (`KEYS[1..4] = ready:{CRITICAL,HIGH,NORMAL,LOW}`, `KEYS[5] = runweave:queue:queued_set`):
-  1. Checks priority queues (with 10% anti-starvation check on lower queues).
-  2. Pops `jobId = redis.call('LPOP', queueKey)`.
-  3. Removes from deduplication set: `redis.call('SREM', KEYS[5], jobId)`.
-  4. Returns `jobId`.
+### 4.1 Atomic Redis Queue Operations (`RedisQueueService`)
+- **Authoritative Claiming Note**: Workers claim jobs **directly from PostgreSQL** (`FOR UPDATE SKIP LOCKED`), not via Redis queue pops. `RedisQueueService` still maintains auxiliary Redis queue structures safely via atomic Lua scripts:
+  - **Enqueue Lua Script** (`KEYS[1] = runweave:queue:queued_set`, `KEYS[2] = runweave:queue:ready:{priority}`, `ARGV[1] = jobId`): checks `SISMEMBER` and pushes to `ready:{priority}` only when absent.
+  - **Remove Queued Lua Script** (`removeQueued`): atomically removes `jobId` from `queued_set` and all four `ready:*` lists asynchronously once claimed or pruned during reconciliation.
+  - **Atomic Ready Pop (`atomicPopReady`)**: available queue primitive for priority-ordered pop + `SREM` (with 10% anti-starvation check), used by queue consistency/concurrency tests rather than worker claiming.
 
 ### 4.2 Delayed-Job & Retry Promotion
 1. Scheduler pops due `jobId`s from `runweave:queue:delayed` (`ZRANGEBYSCORE` + `ZREM` via Lua) and also runs a PostgreSQL fallback query (`idx_jobs_status_next_run`) for `status IN ('PENDING', 'RETRY_SCHEDULED') AND next_run_at <= NOW()`.
@@ -128,8 +121,8 @@ If Redis loses all data (`ready:*`, `queued_set`, `delayed` wiped):
 ## 5. Worker Claim, Monotonic Fencing & Timeouts
 
 ### 5.1 Atomic Claim (`lease_epoch` + `active_execution_id`)
-1. Worker acquires a `Semaphore(maxConcurrency)` permit before polling Redis.
-2. Upon popping `jobId`, worker generates `executionId = UUID.randomUUID()` and `leaseToken = UUID.randomUUID()`.
+1. Worker acquires a `Semaphore(maxConcurrency)` permit before claiming work.
+2. Worker claims the next ready job directly from PostgreSQL (`ORDER BY CASE priority WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END ASC, created_at ASC, id ASC ... FOR UPDATE SKIP LOCKED`), generates `executionId = UUID.randomUUID()` and `leaseToken = UUID.randomUUID()`, and asynchronously removes the claimed `jobId` from Redis `queued_set` and `ready:*` lists via `RedisQueueService.removeQueued(jobId)`.
 3. In a **single PostgreSQL transaction** (using `DEFERRABLE INITIALLY DEFERRED` FK on `active_execution_id`):
    ```sql
    UPDATE jobs
@@ -162,7 +155,7 @@ Therefore, RunWeave uses **`clock_timestamp()`** for all lease expiration decisi
 - **Mutual Exclusion**: Because PostgreSQL's row lock serializes concurrent updates to the same `jobs` row, whichever transaction acquires the lock first evaluates `clock_timestamp()` and transitions the row (`lease_expires_at` is extended, or `status` leaves `RUNNING` and `active_execution_id` is cleared). The second transaction then sees either a changed `status`/`lease_epoch` or a non-matching `clock_timestamp()` condition and affects `0` rows—guaranteeing worker completion and Reaper reclamation can never both succeed.
 
 ### 5.4 Ownership, Renewal vs. Reaper Race & Hard Timeouts
-- **Lease Renewal** (every `20s` while running, only if `clock_timestamp() < started_at + timeout_ms`):
+- **Lease Renewal** (every `15s` while running, only if `clock_timestamp() < started_at + timeout_ms`):
   ```sql
   UPDATE jobs
   SET lease_expires_at = clock_timestamp() + INTERVAL '60 seconds',
@@ -222,4 +215,4 @@ For each candidate `(jobId, executionId, leaseEpoch)`, the Reaper executes an ex
 ### 6.3 Dead-Letter Queue & Repeated Replay
 - When retries are exhausted (`retry_count >= max_retries`) or a non-retryable error occurs, `jobs.status` transitions to `DEAD_LETTER` and a row is inserted into `dead_letter_jobs` (`reprocessed_at = NULL`).
 - Partial unique index `uq_dlq_active_job` (`WHERE reprocessed_at IS NULL`) allows at most one unresolved DLQ entry per job while preserving all historical reprocessed entries.
-- `POST /api/v1/dlq/{dlqId}/retry` updates `dead_letter_jobs.reprocessed_at = NOW()`, resets `jobs.status = 'QUEUED', retry_count = 0`, clears lease fields, and inserts `JOB_REPLAY_ENQUEUE` into `outbox_events`.
+- `POST /api/v1/dlq/{dlqId}/replay` updates `dead_letter_jobs.reprocessed_at = clock_timestamp()`, resets `jobs.status = 'QUEUED', retry_count = 0`, clears lease fields, and inserts `JOB_REPLAY_ENQUEUE` into `outbox_events`.

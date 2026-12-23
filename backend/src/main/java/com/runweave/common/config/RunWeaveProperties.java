@@ -143,8 +143,27 @@ public record RunWeaveProperties(
             @Valid @NotNull LimitPolicy register,
             @Valid @NotNull LimitPolicy login,
             @Valid @NotNull LimitPolicy refresh,
-            @Valid @NotNull LimitPolicy jobCreate
+            @Valid @NotNull LimitPolicy jobCreate,
+            @Valid @DefaultValue LimitPolicy scheduleCreate
     ) {
+        @ConstructorBinding
+        public RateLimitProperties {
+        }
+
+        public RateLimitProperties(
+                boolean trustForwardedHeaders,
+                LimitPolicy register,
+                LimitPolicy login,
+                LimitPolicy refresh,
+                LimitPolicy jobCreate
+        ) {
+            this(trustForwardedHeaders, register, login, refresh, jobCreate, new LimitPolicy(30, 60));
+        }
+
+        public LimitPolicy effectiveScheduleCreate() {
+            return scheduleCreate != null ? scheduleCreate : new LimitPolicy(30, 60);
+        }
+
         public record LimitPolicy(
                 @Min(1) long maxRequests,
                 @Min(1) long windowSeconds

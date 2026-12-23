@@ -193,6 +193,15 @@ public final class ExecutionControl implements AutoCloseable {
     }
 
     public boolean isExpired() {
+        return triggerDeadlineIfExpired();
+    }
+
+    /**
+     * Checks whether the monotonic deadline has elapsed and, if so, atomically transitions
+     * this control (or its deadline owner) to {@link CancellationReason#DEADLINE_EXCEEDED}
+     * and invokes registered cancellation listeners once unless already cancelled.
+     */
+    public boolean triggerDeadlineIfExpired() {
         if (deadlineNanos == null) {
             return false;
         }

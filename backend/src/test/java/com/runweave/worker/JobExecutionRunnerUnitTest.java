@@ -17,6 +17,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -348,6 +350,353 @@ class JobExecutionRunnerUnitTest {
 
         verify(finalizer, never()).finalizeSuccess(eq(claim2), any());
         verify(finalizer).finalizeFailure(eq(claim2), anyString(), anyBoolean(), eq(false));
+    }
+
+    @Test
+    void activeDeadlineWatchdogInterruptsBlockingHandlerAndCleansThreadState() throws Exception {
+        AtomicBoolean finalizerInterruptedState = new AtomicBoolean(true);
+        AtomicReference<ExecutionControl> capturedControl = new AtomicReference<>();
+        CountDownLatch handlerEntered = new CountDownLatch(1);
+
+        JobHandler blockingHandler = new JobHandler() {
+            @Override
+            public JobType getSupportedType() {
+                return JobType.DATA_SYNC;
+            }
+
+            @Override
+            public JobExecutionResult execute(JobExecutionContext context) throws InterruptedException {
+                capturedControl.set(context.executionControl());
+                handlerEntered.countDown();
+                Thread.sleep(5_000);
+                return JobExecutionResult.success(Map.of("unreachable", true));
+            }
+        };
+
+        JobExecutionRunner runner = new JobExecutionRunner(
+                new JobHandlerRegistry(List.of(blockingHandler)), finalizer, jobLogService, leaseRenewalManager);
+        ClaimedJob claim = sampleClaim(JobType.DATA_SYNC, 80L);
+        when(finalizer.finalizeFailure(eq(claim), anyString(), eq(true), eq(true))).thenAnswer(inv -> {
+            finalizerInterruptedState.set(Thread.currentThread().isInterrupted());
+            return FinalizationResult.of(FinalizationOutcome.TIMED_OUT_RETRY_SCHEDULED, claim);
+        });
+
+        FinalizationResult result = runner.execute(claim);
+        assertThat(handlerEntered.await(1, TimeUnit.SECONDS)).isTrue();
+        assertThat(result.outcome()).isEqualTo(FinalizationOutcome.TIMED_OUT_RETRY_SCHEDULED);
+        assertThat(finalizerInterruptedState.get()).isFalse();
+        assertThat(Thread.currentThread().isInterrupted()).isFalse();
+        assertThat(capturedControl.get().cancellationReason()).contains(CancellationReason.DEADLINE_EXCEEDED);
+        verify(finalizer).finalizeFailure(eq(claim), anyString(), eq(true), eq(true));
+    }
+
+    @Test
+    void workerShutdownCancelsBlockingHandlerAndExternalInterruptPreservesThreadFlagAfterFinalizer() throws Exception {
+        ExecutionControl parentShutdown = ExecutionControl.unbounded();
+        CountDownLatch handlerEntered = new CountDownLatch(1);
+
+        JobHandler blockingHandler = new JobHandler() {
+            @Override
+            public JobType getSupportedType() {
+                return JobType.DATA_SYNC;
+            }
+
+            @Override
+            public JobExecutionResult execute(JobExecutionContext context) throws InterruptedException {
+                handlerEntered.countDown();
+                Thread.sleep(5_000);
+                return JobExecutionResult.success(Map.of());
+            }
+        };
+
+        JobExecutionRunner runner = new JobExecutionRunner(
+                new JobHandlerRegistry(List.of(blockingHandler)), finalizer, jobLogService, leaseRenewalManager);
+        ClaimedJob shutdownClaim = sampleClaim(JobType.DATA_SYNC, 10_000L);
+        when(finalizer.finalizeFailure(eq(shutdownClaim), eq("Job execution cancelled (WORKER_SHUTDOWN)"), eq(true), eq(false)))
+                .thenReturn(FinalizationResult.of(FinalizationOutcome.FAILED_RETRY_SCHEDULED, shutdownClaim));
+
+        Thread triggerShutdown = new Thread(() -> {
+            try {
+                if (handlerEntered.await(2, TimeUnit.SECONDS)) {
+                    parentShutdown.cancel(CancellationReason.WORKER_SHUTDOWN);
+                }
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        triggerShutdown.start();
+        FinalizationResult shutdownRes = runner.execute(shutdownClaim, parentShutdown);
+        triggerShutdown.join(2000);
+        assertThat(shutdownRes.outcome()).isEqualTo(FinalizationOutcome.FAILED_RETRY_SCHEDULED);
+        assertThat(Thread.currentThread().isInterrupted()).isFalse();
+
+        // External thread interrupt without ExecutionControl cancellation: finalizer runs clean, flag restored afterwards
+        Thread caller = Thread.currentThread();
+        CountDownLatch extEntered = new CountDownLatch(1);
+        AtomicBoolean finalizerSawInterrupt = new AtomicBoolean(true);
+        JobHandler extBlocking = new JobHandler() {
+            @Override
+            public JobType getSupportedType() {
+                return JobType.DATA_SYNC;
+            }
+
+            @Override
+            public JobExecutionResult execute(JobExecutionContext context) throws InterruptedException {
+                extEntered.countDown();
+                Thread.sleep(5_000);
+                return JobExecutionResult.success(Map.of());
+            }
+        };
+        JobExecutionRunner extRunner = new JobExecutionRunner(
+                new JobHandlerRegistry(List.of(extBlocking)), finalizer, jobLogService, leaseRenewalManager);
+        ClaimedJob extClaim = sampleClaim(JobType.DATA_SYNC, 10_000L);
+        when(finalizer.finalizeFailure(eq(extClaim), eq("Job execution interrupted"), eq(true), eq(false)))
+                .thenAnswer(inv -> {
+                    finalizerSawInterrupt.set(Thread.currentThread().isInterrupted());
+                    return FinalizationResult.of(FinalizationOutcome.FAILED_RETRY_SCHEDULED, extClaim);
+                });
+
+        Thread interrupter = new Thread(() -> {
+            try {
+                if (extEntered.await(2, TimeUnit.SECONDS)) {
+                    caller.interrupt();
+                }
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        interrupter.start();
+        try {
+            extRunner.execute(extClaim);
+            interrupter.join(2000);
+            assertThat(finalizerSawInterrupt.get()).isFalse();
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    void blockingHandlerOnLatchIsInterruptedByTimeoutWatchdogAndReleasesWatchdogResources() throws Exception {
+        AtomicBoolean finalizerInterruptedState = new AtomicBoolean(true);
+        AtomicBoolean handlerInterrupted = new AtomicBoolean(false);
+        AtomicReference<ExecutionControl> capturedControl = new AtomicReference<>();
+        CountDownLatch handlerEntered = new CountDownLatch(1);
+        CountDownLatch neverReleased = new CountDownLatch(1);
+
+        JobHandler unpolledBlockingHandler = new JobHandler() {
+            @Override
+            public JobType getSupportedType() {
+                return JobType.HTTP_WEBHOOK;
+            }
+
+            @Override
+            public JobExecutionResult execute(JobExecutionContext context) throws InterruptedException {
+                capturedControl.set(context.executionControl());
+                handlerEntered.countDown();
+                try {
+                    neverReleased.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException ex) {
+                    handlerInterrupted.set(true);
+                    throw ex;
+                }
+                return JobExecutionResult.success(Map.of("unreachable", true));
+            }
+        };
+
+        JobExecutionRunner runner = new JobExecutionRunner(
+                new JobHandlerRegistry(List.of(unpolledBlockingHandler)),
+                finalizer,
+                jobLogService,
+                leaseRenewalManager);
+        try {
+            ClaimedJob claim = sampleClaim(JobType.HTTP_WEBHOOK, 60L);
+            when(finalizer.finalizeFailure(eq(claim), anyString(), eq(true), eq(true))).thenAnswer(inv -> {
+                finalizerInterruptedState.set(Thread.currentThread().isInterrupted());
+                return FinalizationResult.of(FinalizationOutcome.TIMED_OUT_RETRY_SCHEDULED, claim);
+            });
+
+            FinalizationResult result = runner.execute(claim);
+
+            assertThat(handlerEntered.await(1, TimeUnit.SECONDS)).isTrue();
+            assertThat(handlerInterrupted.get()).isTrue();
+            assertThat(result.outcome()).isEqualTo(FinalizationOutcome.TIMED_OUT_RETRY_SCHEDULED);
+            assertThat(finalizerInterruptedState.get()).isFalse();
+            assertThat(Thread.currentThread().isInterrupted()).isFalse();
+            assertThat(capturedControl.get().cancellationReason()).contains(CancellationReason.DEADLINE_EXCEEDED);
+            assertThat(runner.deadlineWatchdogQueueSize()).isZero();
+        } finally {
+            runner.shutdownWatchdog();
+        }
+    }
+
+    @Test
+    void completingBeforeDeadlineCancelsWatchdogTaskImmediately() {
+        JobHandler fastHandler = new JobHandler() {
+            @Override
+            public JobType getSupportedType() {
+                return JobType.DATA_SYNC;
+            }
+
+            @Override
+            public JobExecutionResult execute(JobExecutionContext context) {
+                return JobExecutionResult.success(Map.of("fast", true));
+            }
+        };
+
+        JobExecutionRunner runner = new JobExecutionRunner(
+                new JobHandlerRegistry(List.of(fastHandler)),
+                finalizer,
+                jobLogService,
+                leaseRenewalManager);
+        try {
+            ClaimedJob claim = sampleClaim(JobType.DATA_SYNC, 60_000L);
+            when(finalizer.finalizeSuccess(eq(claim), any()))
+                    .thenReturn(FinalizationResult.of(FinalizationOutcome.COMPLETED, claim));
+
+            FinalizationResult result = runner.execute(claim);
+
+            assertThat(result.outcome()).isEqualTo(FinalizationOutcome.COMPLETED);
+            assertThat(runner.deadlineWatchdogQueueSize()).isZero();
+            assertThat(Thread.currentThread().isInterrupted()).isFalse();
+        } finally {
+            runner.shutdownWatchdog();
+        }
+    }
+
+    @Test
+    void simultaneousLeaseLossAndDeadlineExpirationDuringBlockingHandlerAreDeterministic() throws Exception {
+        for (int round = 0; round < 25; round++) {
+            CountDownLatch handlerEntered = new CountDownLatch(1);
+            CountDownLatch neverReleased = new CountDownLatch(1);
+            AtomicReference<ExecutionControl> controlRef = new AtomicReference<>();
+            AtomicInteger callbackInvocations = new AtomicInteger();
+            AtomicBoolean finalizerSawInterrupt = new AtomicBoolean(true);
+
+            JobHandler blockingHandler = new JobHandler() {
+                @Override
+                public JobType getSupportedType() {
+                    return JobType.DATA_SYNC;
+                }
+
+                @Override
+                public JobExecutionResult execute(JobExecutionContext context) throws InterruptedException {
+                    controlRef.set(context.executionControl());
+                    context.executionControl().onCancel(callbackInvocations::incrementAndGet);
+                    handlerEntered.countDown();
+                    neverReleased.await(10, TimeUnit.SECONDS);
+                    return JobExecutionResult.success(Map.of());
+                }
+            };
+
+            JobExecutionRunner runner = new JobExecutionRunner(
+                    new JobHandlerRegistry(List.of(blockingHandler)),
+                    finalizer,
+                    jobLogService,
+                    leaseRenewalManager);
+            try {
+                ClaimedJob claim = sampleClaim(JobType.DATA_SYNC, 15L);
+                when(finalizer.finalizeFailure(eq(claim), anyString(), eq(true), anyBoolean())).thenAnswer(inv -> {
+                    finalizerSawInterrupt.set(Thread.currentThread().isInterrupted());
+                    boolean timedOut = inv.getArgument(3);
+                    FinalizationOutcome outcome = timedOut
+                            ? FinalizationOutcome.TIMED_OUT_RETRY_SCHEDULED
+                            : FinalizationOutcome.FAILED_RETRY_SCHEDULED;
+                    return FinalizationResult.of(outcome, claim);
+                });
+
+                Thread leaseLoser = new Thread(() -> {
+                    try {
+                        if (handlerEntered.await(2, TimeUnit.SECONDS)) {
+                            Thread.sleep(10);
+                            ExecutionControl control = controlRef.get();
+                            if (control != null) {
+                                control.cancel(CancellationReason.LEASE_LOST);
+                            }
+                        }
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+                leaseLoser.start();
+
+                FinalizationResult result = runner.execute(claim);
+                leaseLoser.join(2_000);
+
+                ExecutionControl control = controlRef.get();
+                assertThat(control).isNotNull();
+                assertThat(control.isCancelled()).isTrue();
+                assertThat(callbackInvocations.get()).isEqualTo(1);
+                assertThat(finalizerSawInterrupt.get()).isFalse();
+                assertThat(Thread.currentThread().isInterrupted()).isFalse();
+                assertThat(runner.deadlineWatchdogQueueSize()).isZero();
+
+                CancellationReason winner = control.cancellationReason().orElseThrow();
+                assertThat(winner).isIn(CancellationReason.LEASE_LOST, CancellationReason.DEADLINE_EXCEEDED);
+                if (winner == CancellationReason.DEADLINE_EXCEEDED) {
+                    assertThat(result.outcome()).isEqualTo(FinalizationOutcome.TIMED_OUT_RETRY_SCHEDULED);
+                } else {
+                    assertThat(result.outcome()).isEqualTo(FinalizationOutcome.FAILED_RETRY_SCHEDULED);
+                }
+            } finally {
+                runner.shutdownWatchdog();
+            }
+        }
+    }
+
+    @Test
+    void preExistingExternalInterruptOnEarlyExitIsClearedForFinalizerAndPreservedAfterward() {
+        JobExecutionRunner runner = new JobExecutionRunner(
+                new JobHandlerRegistry(List.of()),
+                finalizer,
+                jobLogService,
+                leaseRenewalManager);
+        AtomicBoolean finalizerSawInterrupt = new AtomicBoolean(true);
+        ClaimedJob claim = sampleClaim(JobType.DATA_SYNC, 5_000L);
+        when(finalizer.finalizeFailure(eq(claim), anyString(), eq(false), eq(false))).thenAnswer(inv -> {
+            finalizerSawInterrupt.set(Thread.currentThread().isInterrupted());
+            return FinalizationResult.of(FinalizationOutcome.FAILED_DEAD_LETTERED, claim);
+        });
+
+        try {
+            Thread.currentThread().interrupt();
+            FinalizationResult result = runner.execute(claim);
+            assertThat(result.outcome()).isEqualTo(FinalizationOutcome.FAILED_DEAD_LETTERED);
+            assertThat(finalizerSawInterrupt.get()).isFalse();
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+            runner.shutdownWatchdog();
+        }
+    }
+
+    @Test
+    void executingAfterWatchdogShutdownDoesNotThrowOrFailJob() {
+        JobHandler okHandler = new JobHandler() {
+            @Override
+            public JobType getSupportedType() {
+                return JobType.DATA_SYNC;
+            }
+
+            @Override
+            public JobExecutionResult execute(JobExecutionContext context) {
+                return JobExecutionResult.success(Map.of("ok", true));
+            }
+        };
+
+        JobExecutionRunner runner = new JobExecutionRunner(
+                new JobHandlerRegistry(List.of(okHandler)),
+                finalizer,
+                jobLogService,
+                leaseRenewalManager);
+        runner.shutdownWatchdog();
+        ClaimedJob claim = sampleClaim(JobType.DATA_SYNC, 5_000L);
+        when(finalizer.finalizeSuccess(eq(claim), any()))
+                .thenReturn(FinalizationResult.of(FinalizationOutcome.COMPLETED, claim));
+
+        FinalizationResult result = runner.execute(claim);
+        assertThat(result.outcome()).isEqualTo(FinalizationOutcome.COMPLETED);
+        assertThat(runner.deadlineWatchdogQueueSize()).isZero();
     }
 
     private static ClaimedJob sampleClaim(JobType jobType, long timeoutMs) {

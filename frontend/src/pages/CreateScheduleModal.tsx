@@ -4,6 +4,14 @@ import { ApiProblemError } from '../api/client';
 import { createSchedule, scheduleKeys } from '../api/schedules';
 import type { CreateScheduleRequest, JobPriority, MisfirePolicy } from '../api/types';
 import { Button, ErrorBanner, FormField, Modal, useToast } from '../components/ui';
+import { ReportFormatField } from '../components/jobs/ReportFormatField';
+import {
+  REPORT_GENERATION_DEFAULT_PAYLOAD,
+  type SupportedReportFormat,
+  tryParseJsonObject,
+  validateReportGenerationPayload,
+  withReportFormat,
+} from '../components/jobs/reportPayload';
 
 export type ScheduleJobType = 'DATA_SYNC' | 'REPORT_GENERATION';
 
@@ -18,15 +26,7 @@ const PAYLOAD_TEMPLATES: Record<ScheduleJobType, string> = {
     null,
     2,
   ),
-  REPORT_GENERATION: JSON.stringify(
-    {
-      reportType: 'daily-reconciliation',
-      format: 'PDF',
-      sections: 3,
-    },
-    null,
-    2,
-  ),
+  REPORT_GENERATION: JSON.stringify(REPORT_GENERATION_DEFAULT_PAYLOAD, null, 2),
 };
 
 function isValidIanaTimezone(tz: string): boolean {
@@ -117,11 +117,53 @@ export function CreateScheduleModal({ open, onClose }: CreateScheduleModalProps)
     },
   });
 
+  const clearPayloadError = () => {
+    setFieldErrors((prev) => {
+      if (!prev.payload) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next.payload;
+      return next;
+    });
+  };
+
   const handleJobTypeChange = (nextType: ScheduleJobType) => {
     setJobType(nextType);
     if (!payloadDirty) {
       setPayloadText(PAYLOAD_TEMPLATES[nextType]);
+      clearPayloadError();
     }
+  };
+
+  const updateScheduleReportPayload = (nextPayload: Record<string, unknown>) => {
+    setPayloadText(JSON.stringify(nextPayload, null, 2));
+    setPayloadDirty(true);
+    if (!validateReportGenerationPayload(nextPayload)) {
+      clearPayloadError();
+    }
+  };
+
+  const handlePayloadTextChange = (nextText: string) => {
+    setPayloadText(nextText);
+    setPayloadDirty(true);
+    const parsedObj = tryParseJsonObject(nextText);
+    if (!parsedObj) {
+      return;
+    }
+    const nextReportErr =
+      jobType === 'REPORT_GENERATION' ? validateReportGenerationPayload(parsedObj) : null;
+    if (!nextReportErr) {
+      clearPayloadError();
+    } else {
+      setFieldErrors((prev) => (prev.payload ? { ...prev, payload: nextReportErr } : prev));
+    }
+  };
+
+  const handleReportFormatChange = (nextFormat: SupportedReportFormat) => {
+    const parsedObj = tryParseJsonObject(payloadText);
+    const nextPayload = withReportFormat(parsedObj ?? REPORT_GENERATION_DEFAULT_PAYLOAD, nextFormat);
+    updateScheduleReportPayload(nextPayload);
   };
 
   const handleClose = () => {
@@ -192,6 +234,12 @@ export function CreateScheduleModal({ open, onClose }: CreateScheduleModalProps)
         errors.payload = 'Payload must be a JSON object';
       } else {
         parsedPayload = parsed as Record<string, unknown>;
+        if (jobType === 'REPORT_GENERATION') {
+          const reportError = validateReportGenerationPayload(parsedPayload);
+          if (reportError) {
+            errors.payload = reportError;
+          }
+        }
       }
     } catch {
       errors.payload = 'Payload must be valid JSON';
@@ -380,6 +428,16 @@ export function CreateScheduleModal({ open, onClose }: CreateScheduleModalProps)
           />
         </div>
 
+        {jobType === 'REPORT_GENERATION' && (
+          <ReportFormatField
+            formatValue={tryParseJsonObject(payloadText)?.format}
+            onChange={handleReportFormatChange}
+            payload={tryParseJsonObject(payloadText) ?? undefined}
+            onPayloadChange={updateScheduleReportPayload}
+            disabled={mutation.isPending}
+          />
+        )}
+
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <label htmlFor={payloadId} className="block text-xs font-medium text-text-secondary">
@@ -390,6 +448,7 @@ export function CreateScheduleModal({ open, onClose }: CreateScheduleModalProps)
               onClick={() => {
                 setPayloadText(PAYLOAD_TEMPLATES[jobType]);
                 setPayloadDirty(false);
+                clearPayloadError();
               }}
               className="font-mono text-[11px] text-accent-primary hover:underline cursor-pointer"
             >
@@ -400,10 +459,7 @@ export function CreateScheduleModal({ open, onClose }: CreateScheduleModalProps)
             id={payloadId}
             rows={5}
             value={payloadText}
-            onChange={(e) => {
-              setPayloadText(e.target.value);
-              setPayloadDirty(true);
-            }}
+            onChange={(e) => handlePayloadTextChange(e.target.value)}
             aria-invalid={Boolean(fieldErrors.payload)}
             className={`w-full rounded border bg-canvas p-2.5 font-mono text-xs text-text-primary ${
               fieldErrors.payload ? 'border-status-danger' : 'border-border-subtle'

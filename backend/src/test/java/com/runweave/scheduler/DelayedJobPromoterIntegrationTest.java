@@ -2,9 +2,11 @@ package com.runweave.scheduler;
 
 import com.runweave.auth.User;
 import com.runweave.auth.UserRepository;
+import com.runweave.common.config.RunWeaveProperties;
 import com.runweave.common.domain.*;
 import com.runweave.job.Job;
 import com.runweave.job.JobRepository;
+import com.runweave.job.RedisQueueService;
 import com.runweave.outbox.OutboxEvent;
 import com.runweave.outbox.OutboxEventRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -60,6 +62,7 @@ class DelayedJobPromoterIntegrationTest {
     @Autowired private JobRepository jobRepository;
     @Autowired private UserRepository userRepository;
     @Autowired private OutboxEventRepository outboxEventRepository;
+    @Autowired private RunWeaveProperties properties;
     @Autowired private JdbcTemplate jdbcTemplate;
 
     private User testUser;
@@ -125,6 +128,25 @@ class DelayedJobPromoterIntegrationTest {
 
         assertThat(totalPromoted).isEqualTo(10);
         assertThat(outboxEventRepository.findAll()).hasSize(10);
+    }
+
+    @Test
+    void promotesDueJobsFromPostgresWhenRedisPopFails() {
+        Job due = createJob("redis-down-due", JobStatus.PENDING, Instant.now().minusSeconds(5), JobPriority.HIGH);
+
+        RedisQueueService failingRedis = org.mockito.Mockito.mock(RedisQueueService.class);
+        org.mockito.Mockito.doThrow(new RuntimeException("Redis restarting"))
+                .when(failingRedis).popDueDelayed(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyInt());
+
+        DelayedJobPromoter promoterWithDownRedis = new DelayedJobPromoter(promotionService, failingRedis, properties);
+        promoterWithDownRedis.promoteDueJobs();
+
+        Job updated = jobRepository.findById(due.getId()).orElseThrow();
+        assertThat(updated.getStatus()).isEqualTo(JobStatus.QUEUED);
+        assertThat(updated.getNextRunAt()).isNull();
+        assertThat(outboxEventRepository.findAll())
+                .extracting(OutboxEvent::getAggregateId)
+                .containsExactly(due.getId());
     }
 
     private Job createJob(String name, JobStatus status, Instant nextRunAt, JobPriority priority) {

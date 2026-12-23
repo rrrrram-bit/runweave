@@ -25,6 +25,8 @@ erDiagram
     JOBS |o--o| JOB_EXECUTIONS : "active_execution_id (deferred)"
     WORKERS ||--o{ JOB_EXECUTIONS : "executes"
     JOB_EXECUTIONS ||--o{ JOB_LOGS : "produces"
+    JOBS ||--o{ ARTIFACTS : "owns"
+    JOB_EXECUTIONS |o--o| ARTIFACTS : "stages"
     JOBS ||--o{ DEAD_LETTER_JOBS : "enters"
     USERS ||--o{ DEAD_LETTER_JOBS : "reprocesses"
 
@@ -42,6 +44,7 @@ erDiagram
     REFRESH_TOKENS {
         uuid id PK
         uuid user_id FK
+        uuid family_id
         varchar token_hash UK
         timestamptz expires_at
         timestamptz revoked_at
@@ -166,6 +169,21 @@ erDiagram
         timestamptz reprocessed_at
         uuid reprocessed_by FK
     }
+
+    ARTIFACTS {
+        uuid id PK
+        uuid job_id FK
+        uuid execution_id FK
+        varchar filename
+        varchar storage_key UK
+        varchar content_type
+        varchar format
+        bigint file_size
+        char sha256_checksum
+        varchar status
+        timestamptz deleting_started_at
+        timestamptz created_at
+    }
 ```
 
 ---
@@ -191,9 +209,10 @@ erDiagram
 | :--- | :--- | :--- | :--- |
 | `id` | `UUID` | `PRIMARY KEY DEFAULT gen_random_uuid()` | Token record ID. |
 | `user_id` | `UUID` | `NOT NULL REFERENCES users(id) ON DELETE CASCADE` | Owner user. |
+| `family_id` | `UUID` | `NOT NULL DEFAULT gen_random_uuid()` | Token rotation family identifier (`V9`); reuse of a revoked/rotated token revokes all active tokens in the family. |
 | `token_hash` | `VARCHAR(64)` | `NOT NULL, UNIQUE` | SHA-256 hash of opaque refresh token. |
 | `expires_at` | `TIMESTAMPTZ` | `NOT NULL` | Expiration timestamp. |
-| `revoked_at` | `TIMESTAMPTZ` | `NULL` | Set on rotation or logout. |
+| `revoked_at` | `TIMESTAMPTZ` | `NULL` | Set on rotation, reuse detection, or logout. |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | Issuance timestamp. |
 
 ### 3.3 `job_schedules`
@@ -342,6 +361,23 @@ PostgreSQL validates this constraint at `COMMIT` time, enabling atomic single-tr
 | `reprocessed_at` | `TIMESTAMPTZ` | `NULL` | Set when replayed; `NULL` means unresolved. |
 | `reprocessed_by` | `UUID` | `NULL REFERENCES users(id)` | Admin who triggered replay. |
 
+### 3.10 `artifacts`
+
+| Column | Type | Constraints | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | `UUID` | `PRIMARY KEY DEFAULT gen_random_uuid()` | Artifact ID. |
+| `job_id` | `UUID` | `NOT NULL REFERENCES jobs(id) ON DELETE RESTRICT` | Owning job (`V3`). |
+| `execution_id` | `UUID` | `NOT NULL UNIQUE` | Execution attempt; composite FK `(job_id, execution_id) REFERENCES job_executions(job_id, id)` (`V4`). |
+| `filename` | `VARCHAR(255)` | `NOT NULL` | Sanitized download filename. |
+| `storage_key` | `VARCHAR(512)` | `NOT NULL UNIQUE` | Relative non-guessable storage path under `artifacts_dir`. |
+| `content_type` | `VARCHAR(128)` | `NOT NULL` | MIME content type (`application/pdf`, `application/json`, `text/csv`). |
+| `format` | `VARCHAR(32)` | `NOT NULL` | Report format (`PDF`, `JSON`, `CSV`). |
+| `file_size` | `BIGINT` | `NOT NULL CHECK (file_size >= 0)` | File byte count. |
+| `sha256_checksum` | `CHAR(64)` | `NOT NULL` | Lowercase hex SHA-256 digest. |
+| `status` | `VARCHAR(16)` | `NOT NULL CHECK (status IN ('STAGED', 'READY', 'DELETING'))` | Starts as `STAGED`; promoted to `READY` only inside fenced finalization (`V3`); transitions to `DELETING` during two-phase crash-safe cleanup (`V8`). |
+| `deleting_started_at` | `TIMESTAMPTZ` | `NULL` | Set via `clock_timestamp()` when entering `DELETING`; cleared on failed file deletion for immediate retry and used after `deleting-recovery-timeout` (`PT5M`) for crash recovery (`V8`). |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | Creation timestamp. |
+
 ---
 
 ## 4. Indexing Strategy
@@ -350,6 +386,7 @@ PostgreSQL validates this constraint at `COMMIT` time, enabling atomic single-tr
 | :--- | :--- | :--- | :--- |
 | `users` | `idx_users_email` | `UNIQUE (email)` | Fast login lookup. |
 | `refresh_tokens` | `idx_refresh_tokens_user_id` | `(user_id)` | Token revocation by user. |
+| `refresh_tokens` | `idx_refresh_tokens_family_active` | `(family_id) WHERE revoked_at IS NULL` | Fast family-wide active session revocation on token reuse (`V9`). |
 | `job_schedules` | `idx_schedules_active_next_run` | `(next_run_at) WHERE is_active = TRUE` | Cron generator polling. |
 | `job_schedules` | `idx_schedules_created_by` | `(created_by, created_at DESC)` | User schedule listing. |
 | `jobs` | `uq_jobs_user_idempotency` | `UNIQUE (created_by, idempotency_key) WHERE idempotency_key IS NOT NULL` | Per-user API idempotency. |
@@ -364,14 +401,28 @@ PostgreSQL validates this constraint at `COMMIT` time, enabling atomic single-tr
 | `outbox_events` | `idx_outbox_processing_locked` | `(locked_until) WHERE status = 'PROCESSING'` | Recovery of expired `PROCESSING` claims. |
 | `outbox_events` | `idx_outbox_aggregate` | `(aggregate_id, status)` | Reconciliation check for pending/processing outbox events. |
 | `dead_letter_jobs` | `uq_dlq_active_job` | `UNIQUE (job_id) WHERE reprocessed_at IS NULL` | At most one unresolved DLQ entry per job. |
-| `dead_letter_jobs` | `idx_dlq_failed_at` | `(failed_at DESC) WHERE reprocessed_at IS NULL` | Unresolved DLQ listing. |
+| `dead_letter_jobs` | `idx_dlq_failed_at` | `FAILED_AT DESC WHERE reprocessed_at IS NULL` | Unresolved DLQ listing. |
+| `artifacts` | `uq_artifacts_execution_id` | `UNIQUE (execution_id)` | At most one staged/ready artifact per execution (`V3`, composite FK to `job_executions(job_id, id)` in `V4`). |
+| `artifacts` | `idx_artifacts_job_id` | `(job_id)` | Job artifact lookup (`V3`). |
+| `artifacts` | `idx_artifacts_staged_created_at` | `(status, created_at) WHERE status = 'STAGED'` | Abandoned staged artifact cleanup (`V3`). |
+| `artifacts` | `idx_artifacts_ready_created_at` | `(created_at ASC, id ASC) WHERE status = 'READY'` | Bounded `READY` artifact retention cleanup (`V7`). |
+| `artifacts` | `idx_artifacts_deleting_started_at` | `(deleting_started_at ASC, id ASC) WHERE status = 'DELETING'` | Crash-safe `DELETING` recovery cleanup (`V8`). |
+| `outbox_events` | `idx_outbox_pending_created_at` | `(created_at ASC) WHERE status = 'PENDING'` | Ordered pending outbox scan (`V2`). |
+| `jobs` | `idx_jobs_queued_claim_order` | `((CASE priority WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END), created_at ASC, id ASC) WHERE status = 'QUEUED' AND active_execution_id IS NULL` | Expression index matching `lockNextQueuedJob()` `CASE priority` + FIFO claim order (`V5`). |
+| `job_logs` | `idx_job_logs_logged_at_id` | `(logged_at ASC, id ASC)` | Batched log retention cleanup (`V6`). |
+| `outbox_events` | `idx_outbox_published_at_id` | `(published_at ASC, id ASC) WHERE status = 'PUBLISHED' AND published_at IS NOT NULL` | Batched published outbox retention cleanup (`V6`). |
+| `refresh_tokens` | `idx_refresh_tokens_expires_at_id` | `(expires_at ASC, id ASC)` | Batched expired refresh token cleanup (`V6`). |
 
 ---
 
 ## 5. Deletion & Audit-Retention Policy
 
-- **No Hard Deletion of Jobs or Executions**: Users cannot hard-delete `jobs`; they can only cancel non-running jobs (`status = 'CANCELLED'`). `job_executions` and `dead_letter_jobs` use `ON DELETE RESTRICT` to preserve audit history.
-- **Scheduled Retention Cleanup** (runs daily in `scheduler` profile):
-  - `outbox_events`: Delete rows where `status = 'PUBLISHED' AND published_at < NOW() - INTERVAL '7 days'`.
-  - `refresh_tokens`: Delete rows where `expires_at < NOW() - INTERVAL '30 days'`.
-  - `job_logs`: Pruned by `logged_at < NOW() - INTERVAL '90 days'` while retaining `job_executions` summary rows.
+- **No Hard Deletion of Jobs or Executions**: Users cannot hard-delete `jobs`; they can only cancel non-running jobs (`status = 'CANCELLED'`). `job_executions`, `dead_letter_jobs`, and `artifacts` use `ON DELETE RESTRICT` to preserve audit history.
+- **Scheduled Retention Cleanup** (`RetentionCleanupScheduler` in `scheduler` profile, configurable batched deletes every `300000` ms by default):
+  - `outbox_events`: Delete in bounded batches (`500` rows/batch) where `status = 'PUBLISHED' AND published_at < NOW() - INTERVAL '7 days'` (`RUNWEAVE_RETENTION_OUTBOX=P7D`).
+  - `refresh_tokens`: Delete in bounded batches where `expires_at < NOW() - INTERVAL '7 days'` (`RUNWEAVE_RETENTION_REFRESH_TOKENS=P7D`).
+  - `job_logs`: Delete in bounded batches where `logged_at < NOW() - INTERVAL '30 days'` excluding `RUNNING` executions (`RUNWEAVE_RETENTION_JOB_LOGS=P30D`), while retaining `job_executions` summary rows.
+- **Artifact Retention & Multi-Worker Crash-Safe Cleanup** (`StagedArtifactCleanupScheduler` in `worker`/`all` profiles, bounded by `runweave.artifacts.cleanup-batch-size=100` per cycle):
+  - **Global lock order**: `jobs -> workers -> job_executions -> artifacts`. Cleanup claim transactions lock `jobs -> job_executions -> artifacts` sequentially so job claiming, execution transitions, and cleanup cannot race or deadlock.
+  - **Two-phase `DELETING` deletion**: TX 1 transitions `STAGED` or expired `READY` artifacts (`staged-retention=PT1H`, `ready-retention=P30D`) to `DELETING` (`deleting_started_at = clock_timestamp()`). After TX 1 commits, the file is deleted from disk (preventing `READY` exposure of a deleted file); TX 2 deletes the DB row only after filesystem deletion succeeds. Failed disk deletion releases `deleting_started_at = NULL` while retaining the `DELETING` row; worker crashes or TX 2 failures are recovered after `runweave.artifacts.deleting-recovery-timeout` (`PT5M`).
+  - **Orphan files**: Coordinates across worker containers using a PostgreSQL advisory lock keyed by storage root, skips files under active/running jobs or executions, ignores symlinks, and prunes empty directories safely.

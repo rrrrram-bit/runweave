@@ -21,8 +21,24 @@ public record ClaimedJob(
         long leaseEpoch,
         UUID leaseToken,
         Instant leaseExpiresAt,
-        long timeoutMs
+        long timeoutMs,
+        String idempotencyKey
 ) {
+
+    public ClaimedJob(
+            UUID jobId,
+            UUID executionId,
+            String workerId,
+            JobType jobType,
+            Map<String, Object> payload,
+            int attemptNumber,
+            long leaseEpoch,
+            UUID leaseToken,
+            Instant leaseExpiresAt,
+            long timeoutMs
+    ) {
+        this(jobId, executionId, workerId, jobType, payload, attemptNumber, leaseEpoch, leaseToken, leaseExpiresAt, timeoutMs, null);
+    }
 
     public ClaimedJob {
         Objects.requireNonNull(jobId, "jobId must not be null");

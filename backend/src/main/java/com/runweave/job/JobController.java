@@ -5,9 +5,11 @@ import com.runweave.common.config.RunWeaveProperties;
 import com.runweave.common.domain.JobPriority;
 import com.runweave.common.domain.JobStatus;
 import com.runweave.common.domain.JobType;
+import com.runweave.common.exception.BadRequestException;
 import com.runweave.common.security.RateLimiterService;
 import jakarta.validation.Valid;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -44,7 +46,15 @@ public class JobController {
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody JobDtos.CreateJobRequest request) {
         rateLimiterService.checkUserLimit("job_create", properties.rateLimit().jobCreate(), user.id().toString());
-        JobService.CreateJobResult result = jobService.createJob(user, request, idempotencyKey);
+        JobService.CreateJobResult result;
+        try {
+            result = jobService.createJob(user, request, idempotencyKey);
+        } catch (DataIntegrityViolationException ex) {
+            if (idempotencyKey == null || idempotencyKey.isBlank()) {
+                throw ex;
+            }
+            result = jobService.resolveIdempotencyConflict(user, request, idempotencyKey);
+        }
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK).body(result.job());
     }
 
@@ -55,8 +65,20 @@ public class JobController {
             @RequestParam(required = false) JobStatus status,
             @RequestParam(required = false) JobPriority priority,
             @RequestParam(required = false) JobType jobType,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size,
             @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
+        validatePaginationParams(page, size);
         return jobService.listJobs(user, userId, status, priority, jobType, pageable);
+    }
+
+    private static void validatePaginationParams(Integer page, Integer size) {
+        if (page != null && page < 0) {
+            throw new BadRequestException("invalid-pagination", "page must be greater than or equal to 0");
+        }
+        if (size != null && (size < 1 || size > 100)) {
+            throw new BadRequestException("invalid-pagination", "size must be between 1 and 100");
+        }
     }
 
     @GetMapping("/jobs/{jobId}")

@@ -1,0 +1,17 @@
+# Explicit local development override exposing PostgreSQL, Redis, and the API on loopback (127.0.0.1).
+# Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -d
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  redis:
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  api:
+    environment:
+      # Disable trusting client-supplied X-Forwarded-For when API port 8080 is directly reachable on loopback
+      RUNWEAVE_TRUST_FORWARDED_HEADERS: "false"
+    ports:
+      - "127.0.0.1:8080:8080"

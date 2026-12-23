@@ -25,6 +25,14 @@ import {
   useToast,
 } from '../components/ui';
 
+import { ReportFormatField } from '../components/jobs/ReportFormatField';
+import {
+  REPORT_GENERATION_DEFAULT_PAYLOAD,
+  type SupportedReportFormat,
+  validateReportGenerationPayload,
+  withReportFormat,
+} from '../components/jobs/reportPayload';
+
 type PlaygroundJobType = 'DATA_SYNC' | 'REPORT_GENERATION';
 
 const PAYLOAD_TEMPLATES: Record<PlaygroundJobType, Record<string, unknown>> = {
@@ -34,11 +42,7 @@ const PAYLOAD_TEMPLATES: Record<PlaygroundJobType, Record<string, unknown>> = {
     recordCount: 100,
     batchSize: 50,
   },
-  REPORT_GENERATION: {
-    reportType: 'daily-reconciliation',
-    format: 'PDF',
-    sections: 3,
-  },
+  REPORT_GENERATION: REPORT_GENERATION_DEFAULT_PAYLOAD,
 };
 
 export function AppPlaygroundPage() {
@@ -154,6 +158,27 @@ export function AppPlaygroundPage() {
     });
   };
 
+  const updateReportPayload = (nextPayload: Record<string, unknown>) => {
+    setPayload(nextPayload);
+    setPayloadDirty(true);
+    setPayloadValidationError(null);
+    setPayloadSyncKey((k) => k + 1);
+    if (!validateReportGenerationPayload(nextPayload)) {
+      setFieldErrors((prev) => {
+        if (!prev.payload) {
+          return prev;
+        }
+        const next = { ...prev };
+        delete next.payload;
+        return next;
+      });
+    }
+  };
+
+  const handleReportFormatChange = (nextFormat: SupportedReportFormat) => {
+    updateReportPayload(withReportFormat(payload, nextFormat));
+  };
+
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     setFieldErrors({});
@@ -180,6 +205,12 @@ export function AppPlaygroundPage() {
     if (payloadValidationError) {
       errors.payload = payloadValidationError;
       setShowPayloadValidation(true);
+    } else if (jobType === 'REPORT_GENERATION') {
+      const reportValidationError = validateReportGenerationPayload(payload);
+      if (reportValidationError) {
+        errors.payload = reportValidationError;
+        setShowPayloadValidation(true);
+      }
     }
 
     if (Object.keys(errors).length > 0) {
@@ -379,6 +410,16 @@ export function AppPlaygroundPage() {
                   error={fieldErrors.timeoutMs}
                 />
               </div>
+
+              {jobType === 'REPORT_GENERATION' && (
+                <ReportFormatField
+                  formatValue={payload.format}
+                  onChange={handleReportFormatChange}
+                  payload={payload}
+                  onPayloadChange={updateReportPayload}
+                  disabled={submitMutation.isPending}
+                />
+              )}
 
               <JsonPayloadEditor
                 id={payloadId}

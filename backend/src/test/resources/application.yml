@@ -8,6 +8,9 @@ spring:
       enabled: true
   task:
     scheduling:
+      pool:
+        size: ${RUNWEAVE_SCHEDULING_POOL_SIZE:10}
+      thread-name-prefix: runweave-sched-
       shutdown:
         await-termination: true
         await-termination-period: 5s
@@ -71,6 +74,21 @@ runweave:
     reaper-batch-size: 50
   retry:
     max-delay-ms: 300000
+  artifacts:
+    storage-dir: ${RUNWEAVE_ARTIFACTS_DIR:${java.io.tmpdir}/runweave-test-artifacts}
+    staged-retention: PT1H
+    orphan-retention: PT24H
+    ready-retention: P30D
+    deleting-recovery-timeout: PT5M
+    cleanup-interval-ms: 300000
+    cleanup-batch-size: 100
+  retention:
+    published-outbox-retention: P7D
+    job-log-retention: P30D
+    expired-refresh-token-retention: P7D
+    batch-size: 500
+    max-batches-per-run: 10
+    cleanup-interval-ms: 300000
   rate-limit:
     trust-forwarded-headers: ${RUNWEAVE_TRUST_FORWARDED_HEADERS:false}
     register:
@@ -84,6 +102,9 @@ runweave:
       window-seconds: 60
     job-create:
       max-requests: 60
+      window-seconds: 60
+    schedule-create:
+      max-requests: 30
       window-seconds: 60
 
 management:

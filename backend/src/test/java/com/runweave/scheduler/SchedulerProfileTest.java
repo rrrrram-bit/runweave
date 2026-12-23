@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.scheduling.TaskScheduler;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -26,6 +28,14 @@ class SchedulerProfileTest {
                 assertThat(ctx.getBeansOfType(RedisReconciliationService.class)).hasSize(1);
                 assertThat(ctx.getBeansOfType(LeaseReaperService.class)).hasSize(1);
                 assertThat(ctx.getBeansOfType(WorkerHealthReconciliationService.class)).hasSize(1);
+                assertThat(ctx.getBeansOfType(RetentionCleanupService.class)).hasSize(1);
+                assertThat(ctx.getBeansOfType(RetentionCleanupScheduler.class)).hasSize(1);
+
+                TaskScheduler scheduler = ctx.getBean(TaskScheduler.class);
+                assertThat(scheduler).isInstanceOf(ThreadPoolTaskScheduler.class);
+                assertThat(((ThreadPoolTaskScheduler) scheduler)
+                        .getScheduledThreadPoolExecutor()
+                        .getCorePoolSize()).isEqualTo(10);
             }
         }
 
@@ -36,6 +46,14 @@ class SchedulerProfileTest {
                 assertThat(ctx.getBeansOfType(RedisReconciliationService.class)).isEmpty();
                 assertThat(ctx.getBeansOfType(LeaseReaperService.class)).isEmpty();
                 assertThat(ctx.getBeansOfType(WorkerHealthReconciliationService.class)).isEmpty();
+                assertThat(ctx.getBeansOfType(RetentionCleanupService.class)).isEmpty();
+                assertThat(ctx.getBeansOfType(RetentionCleanupScheduler.class)).isEmpty();
+
+                TaskScheduler scheduler = ctx.getBean(TaskScheduler.class);
+                assertThat(scheduler).isInstanceOf(ThreadPoolTaskScheduler.class);
+                assertThat(((ThreadPoolTaskScheduler) scheduler)
+                        .getScheduledThreadPoolExecutor()
+                        .getCorePoolSize()).isEqualTo(10);
             }
         }
     }

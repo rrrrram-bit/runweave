@@ -64,6 +64,7 @@ describe('Public Landing Page (/) and Interactive Playground (/playground)', () 
     // Documentation & FAQ
     expect(screen.getByRole('heading', { name: 'Clean REST contracts' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Operational details' })).toBeInTheDocument();
+    expect(screen.getByText(/"format": "PDF"/)).toBeInTheDocument();
   });
 
   it('connects Sign In and Get Started to existing /login and /register auth flows', async () => {

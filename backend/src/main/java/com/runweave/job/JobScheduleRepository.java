@@ -12,6 +12,8 @@ import java.util.UUID;
 
 public interface JobScheduleRepository extends JpaRepository<JobSchedule, UUID> {
 
+    Page<JobSchedule> findByCreatedBy(UUID createdBy, Pageable pageable);
+
     Page<JobSchedule> findByCreatedByOrderByCreatedAtDesc(UUID createdBy, Pageable pageable);
 
     long countByCreatedByAndActiveTrue(UUID createdBy);

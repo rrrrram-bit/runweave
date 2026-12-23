@@ -1,12 +1,21 @@
 package com.runweave.worker.handler;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.runweave.artifact.Artifact;
+import com.runweave.artifact.ArtifactRepository;
+import com.runweave.artifact.ArtifactService;
+import com.runweave.artifact.ArtifactStorageProperties;
 import com.runweave.common.domain.JobType;
+import com.runweave.job.JobRepository;
 import com.runweave.worker.JobLogService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -23,11 +32,18 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class JobHandlerRegistryAndHandlersTest {
 
+    @TempDir
+    Path tempArtifactsDir;
+
     private JobLogService jobLogService;
+    private ArtifactRepository artifactRepository;
+    private ArtifactService artifactService;
     private DataSyncJobHandler dataSyncHandler;
     private ReportGenerationJobHandler reportHandler;
     private JobHandlerRegistry registry;
@@ -35,8 +51,18 @@ class JobHandlerRegistryAndHandlersTest {
     @BeforeEach
     void setUp() {
         jobLogService = mock(JobLogService.class);
+        artifactRepository = mock(ArtifactRepository.class);
+        when(artifactRepository.saveAndFlush(any(Artifact.class))).thenAnswer(inv -> {
+            Artifact artifact = inv.getArgument(0);
+            Artifact spied = spy(artifact);
+            when(spied.getId()).thenReturn(UUID.randomUUID());
+            return spied;
+        });
+        ArtifactStorageProperties storageProperties = new ArtifactStorageProperties(
+                tempArtifactsDir.toString(), Duration.ofHours(1), Duration.ofHours(24), 300_000L);
+        artifactService = new ArtifactService(artifactRepository, mock(JobRepository.class), storageProperties);
         dataSyncHandler = new DataSyncJobHandler(jobLogService);
-        reportHandler = new ReportGenerationJobHandler(jobLogService);
+        reportHandler = new ReportGenerationJobHandler(jobLogService, artifactService, new ObjectMapper());
         registry = new JobHandlerRegistry(List.of(dataSyncHandler, reportHandler));
     }
 
@@ -156,12 +182,14 @@ class JobHandlerRegistryAndHandlersTest {
         JobExecutionResult result = reportHandler.execute(successCtx);
         assertThat(result.success()).isTrue();
         assertThat(result.resultSummary())
-                .containsEntry("mode", "SIMULATED")
                 .containsEntry("reportType", "Audit Trail")
                 .containsEntry("format", "CSV")
+                .containsEntry("contentType", "text/csv")
                 .containsEntry("sectionsGenerated", 2)
                 .containsEntry("artifactName", "report-audit-trail-" + executionId + ".csv")
-                .containsEntry("estimatedBytes", 1024 + 2 * 2048);
+                .containsKeys("artifactId", "fileSize", "sha256Checksum")
+                .doesNotContainKey("mode")
+                .doesNotContainKey("downloadUrl");
 
         JobExecutionContext failureCtx = new JobExecutionContext(
                 UUID.randomUUID(),
@@ -173,7 +201,7 @@ class JobHandlerRegistryAndHandlersTest {
         JobExecutionResult failureResult = reportHandler.execute(failureCtx);
         assertThat(failureResult.success()).isFalse();
         assertThat(failureResult.retryable()).isTrue();
-        assertThat(failureResult.errorMessage()).isEqualTo("Simulated report generation failure");
+        assertThat(failureResult.errorMessage()).isEqualTo("Report generation failed");
     }
 
     @Test
@@ -297,6 +325,36 @@ class JobHandlerRegistryAndHandlersTest {
 
         assertThat(thrown.get()).isInstanceOf(InterruptedException.class);
         assertThat(interruptFlagAfterThrow.get()).isTrue();
+    }
+
+    @Test
+    void dataSyncHandlerRespondsCooperativelyToExecutionControlCancellationDuringStepDelay() throws Exception {
+        ExecutionControl control = ExecutionControl.withTimeout(Duration.ofSeconds(10));
+        JobExecutionContext delayedCtx = new JobExecutionContext(
+                UUID.randomUUID(), UUID.randomUUID(), 1,
+                Map.of("source", "crm", "destination", "warehouse",
+                        "recordCount", 100, "batchSize", 50, "simulateStepDelayMs", 5000),
+                control
+        );
+        CountDownLatch entered = new CountDownLatch(1);
+        AtomicReference<Throwable> thrown = new AtomicReference<>();
+
+        Thread worker = new Thread(() -> {
+            entered.countDown();
+            try {
+                dataSyncHandler.execute(delayedCtx);
+            } catch (InterruptedException e) {
+                thrown.set(e);
+            }
+        });
+        worker.start();
+        assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+        control.cancel(CancellationReason.LEASE_LOST);
+        worker.join(3000);
+
+        assertThat(worker.isAlive()).isFalse();
+        assertThat(thrown.get()).isInstanceOf(InterruptedException.class);
+        assertThat(control.listenerCount()).isZero();
     }
 }
 

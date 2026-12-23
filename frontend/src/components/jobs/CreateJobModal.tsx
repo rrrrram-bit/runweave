@@ -4,6 +4,13 @@ import { ApiProblemError } from '../../api/client';
 import { createJob, jobKeys } from '../../api/jobs';
 import type { CreateJobRequest, JobPriority, JobType } from '../../api/types';
 import { Button, ErrorBanner, FormField, JsonPayloadEditor, Modal, useToast } from '../ui';
+import { ReportFormatField } from './ReportFormatField';
+import {
+  REPORT_GENERATION_DEFAULT_PAYLOAD,
+  type SupportedReportFormat,
+  validateReportGenerationPayload,
+  withReportFormat,
+} from './reportPayload';
 
 const PAYLOAD_TEMPLATES: Record<JobType, Record<string, unknown>> = {
   HTTP_WEBHOOK: {
@@ -17,11 +24,7 @@ const PAYLOAD_TEMPLATES: Record<JobType, Record<string, unknown>> = {
     recordCount: 250,
     batchSize: 100,
   },
-  REPORT_GENERATION: {
-    reportType: 'daily-reconciliation',
-    format: 'PDF',
-    sections: 3,
-  },
+  REPORT_GENERATION: REPORT_GENERATION_DEFAULT_PAYLOAD,
 };
 
 type CreateScheduleChoice = 'IMMEDIATE' | 'DELAYED';
@@ -141,6 +144,27 @@ export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
     });
   };
 
+  const updateReportPayload = (nextPayload: Record<string, unknown>) => {
+    setPayload(nextPayload);
+    setPayloadDirty(true);
+    setPayloadValidationError(null);
+    setPayloadSyncKey((k) => k + 1);
+    if (!validateReportGenerationPayload(nextPayload)) {
+      setFieldErrors((prev) => {
+        if (!prev.payload) {
+          return prev;
+        }
+        const next = { ...prev };
+        delete next.payload;
+        return next;
+      });
+    }
+  };
+
+  const handleReportFormatChange = (nextFormat: SupportedReportFormat) => {
+    updateReportPayload(withReportFormat(payload, nextFormat));
+  };
+
   const handleClose = () => {
     if (mutation.isPending) {
       return;
@@ -202,6 +226,12 @@ export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
     if (payloadValidationError) {
       errors.payload = payloadValidationError;
       setShowPayloadValidation(true);
+    } else if (jobType === 'REPORT_GENERATION') {
+      const reportValidationError = validateReportGenerationPayload(payload);
+      if (reportValidationError) {
+        errors.payload = reportValidationError;
+        setShowPayloadValidation(true);
+      }
     }
 
     if (Object.keys(errors).length > 0) {
@@ -382,6 +412,16 @@ export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
             error={fieldErrors.timeoutMs}
           />
         </div>
+
+        {jobType === 'REPORT_GENERATION' && (
+          <ReportFormatField
+            formatValue={payload.format}
+            onChange={handleReportFormatChange}
+            payload={payload}
+            onPayloadChange={updateReportPayload}
+            disabled={mutation.isPending}
+          />
+        )}
 
         <JsonPayloadEditor
           id={payloadId}

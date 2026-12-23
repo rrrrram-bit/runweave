@@ -1,9 +1,18 @@
 package com.runweave.worker.handler;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.runweave.common.domain.JobType;
+import com.runweave.common.exception.BadRequestException;
+import com.runweave.common.security.SsrfValidator;
+import com.runweave.worker.handler.report.ReportPayloadParser;
+
+import java.io.IOException;
+import java.io.OutputStream;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -18,9 +27,85 @@ import java.util.UUID;
  */
 public final class JobPayloadSupport {
 
-    static final int MAX_NESTING_DEPTH = 32;
+    public static final int MAX_NESTING_DEPTH = 32;
+    public static final int MAX_PAYLOAD_BYTES = 524_288;
 
     private JobPayloadSupport() {
+    }
+
+    public static Map<String, Object> validateSubmissionPayload(Map<String, Object> payload, ObjectMapper mapper) {
+        if (payload == null || payload.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> frozen;
+        try {
+            frozen = deepFreezeMap(payload, "payload");
+            rejectNullBytes(frozen, "payload");
+        } catch (IllegalArgumentException ex) {
+            throw new BadRequestException("invalid-payload", ex.getMessage());
+        }
+
+        if (mapper != null) {
+            BoundedByteCounter counter = new BoundedByteCounter(MAX_PAYLOAD_BYTES);
+            try {
+                mapper.writeValue(counter, frozen);
+            } catch (PayloadSizeExceededException ex) {
+                throw new BadRequestException(
+                        "invalid-payload",
+                        "Payload exceeds maximum allowed size of " + MAX_PAYLOAD_BYTES + " bytes"
+                );
+            } catch (IOException ex) {
+                throw new BadRequestException("invalid-payload", "Payload could not be serialized cleanly");
+            }
+        }
+        return frozen;
+    }
+
+    public static void validateJobTypePayload(JobType jobType, Map<String, Object> payload, SsrfValidator ssrfValidator) {
+        if (jobType == JobType.HTTP_WEBHOOK) {
+            Object urlObj = payload != null ? payload.get("url") : null;
+            if (!(urlObj instanceof String rawUrl) || rawUrl.isBlank()) {
+                throw new BadRequestException("invalid-payload", "Payload field 'url' must be a non-blank string");
+            }
+            ssrfValidator.validateAndResolve(rawUrl);
+        } else if (jobType == JobType.REPORT_GENERATION) {
+            try {
+                ReportPayloadParser.validatePayload(payload);
+            } catch (InvalidJobPayloadException ex) {
+                throw new BadRequestException("invalid-payload", ex.getMessage());
+            }
+        }
+    }
+
+    private static final class PayloadSizeExceededException extends IOException {
+    }
+
+    private static final class BoundedByteCounter extends OutputStream {
+        private final int maxBytes;
+        private int count;
+
+        private BoundedByteCounter(int maxBytes) {
+            this.maxBytes = maxBytes;
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            incrementAndCheck(1);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            if (len > 0) {
+                incrementAndCheck(len);
+            }
+        }
+
+        private void incrementAndCheck(int delta) throws IOException {
+            count += delta;
+            if (count > maxBytes) {
+                throw new PayloadSizeExceededException();
+            }
+        }
     }
 
     public static Map<String, Object> deepFreezeMap(Map<String, Object> source, String fieldName) {
@@ -29,6 +114,29 @@ public final class JobPayloadSupport {
         }
         IdentityHashMap<Object, Boolean> visiting = new IdentityHashMap<>();
         return freezeMap(source, fieldName, 0, visiting);
+    }
+
+    private static void rejectNullBytes(Object value, String fieldName) {
+        if (value instanceof String str) {
+            if (str.indexOf('\0') >= 0) {
+                throw new IllegalArgumentException(fieldName + " must not contain null bytes");
+            }
+            return;
+        }
+        if (value instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (entry.getKey() instanceof String key && key.indexOf('\0') >= 0) {
+                    throw new IllegalArgumentException(fieldName + " key must not contain null bytes");
+                }
+                rejectNullBytes(entry.getValue(), fieldName);
+            }
+            return;
+        }
+        if (value instanceof Collection<?> items) {
+            for (Object item : items) {
+                rejectNullBytes(item, fieldName);
+            }
+        }
     }
 
     private static Map<String, Object> freezeMap(
@@ -143,7 +251,7 @@ public final class JobPayloadSupport {
         return str.trim();
     }
 
-    static int optionalInt(Map<String, Object> payload, String key, int defaultValue, int min, int max) {
+    public static int optionalInt(Map<String, Object> payload, String key, int defaultValue, int min, int max) {
         Object raw = payload.get(key);
         if (raw == null) {
             return defaultValue;
@@ -156,7 +264,7 @@ public final class JobPayloadSupport {
         return val;
     }
 
-    static int toExactInt(Object raw, String key) {
+    public static int toExactInt(Object raw, String key) {
         if (!(raw instanceof Number num)) {
             throw new InvalidJobPayloadException("Payload field '" + key + "' must be an integer");
         }
@@ -200,7 +308,7 @@ public final class JobPayloadSupport {
         throw new InvalidJobPayloadException("Payload field '" + key + "' has unsupported numeric type: " + num.getClass().getName());
     }
 
-    static boolean optionalBoolean(Map<String, Object> payload, String key, boolean defaultValue) {
+    public static boolean optionalBoolean(Map<String, Object> payload, String key, boolean defaultValue) {
         Object raw = payload.get(key);
         if (raw == null) {
             return defaultValue;

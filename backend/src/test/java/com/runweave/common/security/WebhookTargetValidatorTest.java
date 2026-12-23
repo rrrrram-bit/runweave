@@ -115,4 +115,68 @@ class WebhookTargetValidatorTest {
             Thread.interrupted();
         }
     }
+
+    @Test
+    void preservesPercentEncodedPathsAvoidsDoubleEncodingAndHandlesBracketedQueriesAndIpv6Hosts()
+            throws Exception {
+        InetAddress publicIp = InetAddress.getByName("93.184.216.34");
+        WebhookTargetValidator validator = new WebhookTargetValidator(
+                registry, (host, timeout) -> List.of(publicIp));
+
+        // Preserves %2F, %20, %25 without double-encoding into %252F / %2520 / %2525
+        ValidatedWebhookTarget slashAndSpace = validator.validateAndResolve(
+                "https://hooks.example.com/api/v1/items%2F123/hook%20name%25raw?token=a%2Fb&space=x%20y");
+        assertThat(slashAndSpace.canonicalUri().toASCIIString())
+                .isEqualTo("https://hooks.example.com:443/api/v1/items%2F123/hook%20name%25raw?token=a%2Fb&space=x%20y");
+        assertThat(slashAndSpace.canonicalUri().getRawPath())
+                .isEqualTo("/api/v1/items%2F123/hook%20name%25raw");
+        assertThat(slashAndSpace.canonicalUri().getRawQuery())
+                .isEqualTo("token=a%2Fb&space=x%20y");
+
+        // Bracketed query parameters are preserved safely in canonical URI
+        ValidatedWebhookTarget bracketQuery = validator.validateAndResolve(
+                "https://hooks.example.com/events?filter[status]=active&ids[]=1&ids[]=2");
+        assertThat(bracketQuery.canonicalUri().getRawQuery())
+                .isEqualTo("filter%5Bstatus%5D=active&ids%5B%5D=1&ids%5B%5D=2");
+
+        // Empty path with query normalizes to "/"
+        ValidatedWebhookTarget rootWithQuery = validator.validateAndResolve(
+                "http://hooks.example.com?filter[type]=sync%20ok");
+        assertThat(rootWithQuery.canonicalUri().toASCIIString())
+                .isEqualTo("http://hooks.example.com:80/?filter%5Btype%5D=sync%20ok");
+
+        // Public IPv6 host literal with encoded path & bracketed query
+        ValidatedWebhookTarget ipv6Target = validator.validateAndResolve(
+                "https://[2606:2800:220::1]/v1/a%2Fb?k[0]=v%201");
+        assertThat(ipv6Target.asciiHost()).isEqualTo("2606:2800:220::1");
+        assertThat(ipv6Target.canonicalUri().toASCIIString())
+                .isEqualTo("https://[2606:2800:220::1]:443/v1/a%2Fb?k%5B0%5D=v%201");
+    }
+
+    @Test
+    void rejectsMalformedPercentEscapesBackslashesInvalidQueryAndHostileIpv6Destinations() {
+        WebhookTargetValidator validator = new WebhookTargetValidator(
+                registry, (host, timeout) -> List.of(InetAddress.getByName("93.184.216.34")));
+
+        List<String> invalidUrls = List.of(
+                "https://hooks.example.com/bad%ZZpath",
+                "https://hooks.example.com/trailing%",
+                "https://hooks.example.com/short%2",
+                "https://hooks.example.com/ok?q=%2G",
+                "https://hooks.example.com/ok?q=abc%",
+                "https://hooks.example.com/a\\b",
+                "https://hooks.example.com/ok?q=a\\b",
+                "https://hooks.example.com/path[unencoded]",
+                "https://hooks.example.com/ok?q=<script>",
+                "http://[::1]/a%2Fb",
+                "http://[fd00::1]/a%2Fb",
+                "https://169.254.169.254/latest/meta-data"
+        );
+
+        for (String url : invalidUrls) {
+            assertThatThrownBy(() -> validator.validateAndResolve(url))
+                    .as("Expected SsrfBlockedException for %s", url)
+                    .isInstanceOf(SsrfBlockedException.class);
+        }
+    }
 }

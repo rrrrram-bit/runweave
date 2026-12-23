@@ -1,9 +1,15 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Copy, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Copy, Download, RefreshCw } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
-import { fetchJobDetail, fetchJobExecutions, jobKeys } from '../../api/jobs';
-import type { JobExecutionResponse } from '../../api/types';
+import {
+  downloadJobArtifact,
+  fetchJobArtifacts,
+  fetchJobDetail,
+  fetchJobExecutions,
+  jobKeys,
+} from '../../api/jobs';
+import type { ArtifactResponse, JobExecutionResponse } from '../../api/types';
 import { CancelJobModal, isJobCancellable } from '../../components/jobs/CancelJobModal';
 import {
   Button,
@@ -20,11 +26,26 @@ import {
 
 const EXECUTIONS_PAGE_SIZE = 20;
 
+function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) {
+    return '—';
+  }
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function JobDetailPage() {
   const { jobId = '' } = useParams<{ jobId: string }>();
   const { pushToast } = useToast();
   const [executionsPage, setExecutionsPage] = useState(0);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [downloadingArtifactId, setDownloadingArtifactId] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<unknown>(null);
 
   const detailQuery = useQuery({
     queryKey: jobKeys.detail(jobId),
@@ -32,11 +53,32 @@ export function JobDetailPage() {
     enabled: Boolean(jobId),
   });
 
+  const isReportJob = detailQuery.data?.jobType === 'REPORT_GENERATION';
+
+  const artifactsQuery = useQuery({
+    queryKey: jobKeys.artifacts(jobId),
+    queryFn: () => fetchJobArtifacts(jobId),
+    enabled: Boolean(jobId) && isReportJob,
+  });
+
   const executionsQuery = useQuery({
     queryKey: jobKeys.executions(jobId, executionsPage),
     queryFn: () => fetchJobExecutions(jobId, executionsPage, EXECUTIONS_PAGE_SIZE),
     enabled: Boolean(jobId),
   });
+
+  const handleDownloadArtifact = async (artifact: ArtifactResponse) => {
+    setDownloadError(null);
+    setDownloadingArtifactId(artifact.id);
+    try {
+      const { filename } = await downloadJobArtifact(artifact.id, artifact.filename);
+      pushToast({ tone: 'success', title: 'Download started', description: filename });
+    } catch (err) {
+      setDownloadError(err);
+    } finally {
+      setDownloadingArtifactId(null);
+    }
+  };
 
   const copyText = async (text: string, label: string) => {
     try {
@@ -114,6 +156,60 @@ export function JobDetailPage() {
     },
   ];
 
+  const artifactColumns: DataTableColumn<ArtifactResponse>[] = [
+    {
+      key: 'filename',
+      header: 'Filename',
+      mono: true,
+      render: (artifact) => (
+        <span className="font-medium text-text-primary" title={artifact.sha256Checksum}>
+          {artifact.filename}
+        </span>
+      ),
+    },
+    {
+      key: 'format',
+      header: 'Format',
+      mono: true,
+      render: (artifact) => artifact.format,
+    },
+    {
+      key: 'fileSize',
+      header: 'Size',
+      align: 'right',
+      mono: true,
+      tabular: true,
+      render: (artifact) => formatByteSize(artifact.fileSize),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (artifact) => <StatusBadge status={artifact.status} />,
+    },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right',
+      render: (artifact) =>
+        artifact.status === 'READY' ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            isLoading={downloadingArtifactId === artifact.id}
+            disabled={downloadingArtifactId !== null}
+            onClick={() => {
+              void handleDownloadArtifact(artifact);
+            }}
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Download
+          </Button>
+        ) : (
+          <span className="font-mono text-[11px] text-text-muted">Pending promotion</span>
+        ),
+    },
+  ];
+
   const job = detailQuery.data;
 
   return (
@@ -150,10 +246,17 @@ export function JobDetailPage() {
             <Button
               variant="secondary"
               size="sm"
-              isLoading={detailQuery.isFetching && !detailQuery.isLoading}
+              isLoading={
+                (detailQuery.isFetching && !detailQuery.isLoading) ||
+                (artifactsQuery.isFetching && !artifactsQuery.isLoading)
+              }
               onClick={() => {
+                setDownloadError(null);
                 void detailQuery.refetch();
                 void executionsQuery.refetch();
+                if (isReportJob) {
+                  void artifactsQuery.refetch();
+                }
               }}
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -278,6 +381,52 @@ export function JobDetailPage() {
               {JSON.stringify(job.payload ?? {}, null, 2)}
             </pre>
           </Card>
+
+          {/* Artifacts (REPORT_GENERATION only) */}
+          {job.jobType === 'REPORT_GENERATION' && (
+            <Card
+              title="Artifacts"
+              description="Ready report artifacts available for authenticated download"
+            >
+              {downloadError !== null && (
+                <div className="mb-3">
+                  <ErrorBanner error={downloadError} />
+                </div>
+              )}
+
+              {artifactsQuery.isLoading && (
+                <div className="flex justify-center py-8">
+                  <LoadingSpinner label="Loading artifacts..." />
+                </div>
+              )}
+
+              {artifactsQuery.isError && (
+                <ErrorBanner
+                  error={artifactsQuery.error}
+                  onRetry={() => {
+                    void artifactsQuery.refetch();
+                  }}
+                />
+              )}
+
+              {!artifactsQuery.isLoading &&
+                !artifactsQuery.isError &&
+                artifactsQuery.data && (
+                  <DataTable
+                    columns={artifactColumns}
+                    rows={artifactsQuery.data}
+                    getRowKey={(artifact) => artifact.id}
+                    caption="Generated job artifacts"
+                    emptyState={
+                      <EmptyState
+                        title="No ready artifacts yet"
+                        description="Artifacts appear once a REPORT_GENERATION execution finishes and promotes its file to READY."
+                      />
+                    }
+                  />
+                )}
+            </Card>
+          )}
 
           {/* Execution History */}
           <Card title="Execution History" description="Attempts ordered newest first">

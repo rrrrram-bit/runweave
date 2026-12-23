@@ -213,16 +213,21 @@ describe('Authenticated Playground (/app/playground) and Admin Pages', () => {
     expect(await screen.findByLabelText('Value for recordCount')).toHaveValue('100');
     expect(screen.getByLabelText('Value for batchSize')).toHaveValue('50');
 
-    // Switch to REPORT_GENERATION while clean -> loads report template
+    // Switch to REPORT_GENERATION while clean -> loads report template with PDF default and structured sections
     await user.selectOptions(screen.getByLabelText(/job type/i), 'REPORT_GENERATION');
     expect(screen.getByLabelText('Value for reportType')).toHaveValue('daily-reconciliation');
-    expect(screen.getByLabelText('Value for sections')).toHaveValue('3');
+    expect(screen.getByLabelText(/report title/i)).toHaveValue('Daily Reconciliation Report');
+    expect(screen.getByLabelText('Section 1 Name')).toHaveValue('Executive Summary');
+    const formatSelect = screen.getByLabelText(/report format/i) as HTMLSelectElement;
+    expect(Array.from(formatSelect.options).map((o) => o.value)).toEqual(['PDF', 'JSON', 'CSV']);
+    expect(formatSelect).toHaveValue('PDF');
 
-    // Edit parameter & test Reset template
-    await user.clear(screen.getByLabelText('Value for format'));
-    await user.type(screen.getByLabelText('Value for format'), 'CSV');
+    // Edit format & test Reset template
+    await user.selectOptions(formatSelect, 'CSV');
+    expect(screen.getByLabelText('Value for format')).toHaveValue('CSV');
     await user.click(screen.getByRole('button', { name: /reset template/i }));
     expect(screen.getByLabelText('Value for format')).toHaveValue('PDF');
+    expect(screen.getByLabelText(/report format/i)).toHaveValue('PDF');
 
     // Empty key parameter blocks POST /api/v1/jobs
     await user.click(screen.getByRole('button', { name: /add parameter/i }));
@@ -231,27 +236,36 @@ describe('Authenticated Playground (/app/playground) and Admin Pages', () => {
     expect(postSpy).not.toHaveBeenCalled();
 
     // Duplicate key blocks POST /api/v1/jobs
-    await user.type(screen.getByLabelText('Key for row 4'), 'format');
+    const allKeyInputs = screen.getAllByLabelText(/^Key for row /);
+    const addedKeyInput = allKeyInputs[allKeyInputs.length - 1]!;
+    await user.type(addedKeyInput, 'format');
     await user.click(screen.getByRole('button', { name: /submit job/i }));
     expect(await screen.findAllByText('Duplicate key "format"')).toHaveLength(2);
     expect(postSpy).not.toHaveBeenCalled();
 
-    // Fix key to unique null field, enter invalid number in sections -> blocks POST /api/v1/jobs
-    const row4Key = screen.getByLabelText('Key for row 4');
-    await user.clear(row4Key);
-    await user.type(row4Key, 'optionalNote');
+    // Fix key to unique null field, clear required report title -> blocks POST /api/v1/jobs
+    await user.clear(addedKeyInput);
+    await user.type(addedKeyInput, 'optionalNote');
     await user.selectOptions(screen.getByLabelText('Type for optionalNote'), 'null');
 
-    const sectionsInput = screen.getByLabelText('Value for sections');
-    await user.clear(sectionsInput);
-    await user.type(sectionsInput, 'invalid-num');
+    const titleInput = screen.getByLabelText(/report title/i);
+    await user.clear(titleInput);
+    await user.type(screen.getByLabelText('Section 1 Name'), ' ');
+    await user.clear(screen.getByLabelText('Section 1 Name'));
     await user.click(screen.getByRole('button', { name: /submit job/i }));
-    expect(await screen.findByText('Invalid number value for "sections"')).toBeInTheDocument();
+    expect(
+      await screen.findByText('Payload field "sections[0].name" must be a non-blank string'),
+    ).toBeInTheDocument();
     expect(postSpy).not.toHaveBeenCalled();
 
-    // Fix invalid number and submit -> sends the exact corrected latest payload
-    await user.clear(sectionsInput);
-    await user.type(sectionsInput, '7');
+    // Fix section name, configure title, select CSV via Report Format, and submit -> sends exact selected format
+    const sec1Name = screen.getByLabelText('Section 1 Name');
+    await user.click(sec1Name);
+    await user.paste('Executive Summary');
+    await user.click(titleInput);
+    await user.paste('Playground Ops Report');
+    await user.selectOptions(screen.getByLabelText(/report format/i), 'CSV');
+    expect(screen.getByLabelText('Value for format')).toHaveValue('CSV');
     await user.click(screen.getByRole('button', { name: /submit job/i }));
     expect(await screen.findByText('Job submitted to backend')).toBeInTheDocument();
     expect(postSpy).toHaveBeenCalledTimes(1);
@@ -261,8 +275,8 @@ describe('Authenticated Playground (/app/playground) and Admin Pages', () => {
       jobType: 'REPORT_GENERATION',
       payload: {
         reportType: 'daily-reconciliation',
-        format: 'PDF',
-        sections: 7,
+        format: 'CSV',
+        title: 'Playground Ops Report',
         optionalNote: null,
       },
     });

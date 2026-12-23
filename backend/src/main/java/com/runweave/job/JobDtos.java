@@ -1,6 +1,8 @@
 package com.runweave.job;
 
+import com.runweave.auth.AuthenticatedUser;
 import com.runweave.common.domain.*;
+import com.runweave.common.security.LogRedactor;
 import jakarta.validation.constraints.*;
 
 import java.time.Instant;
@@ -44,6 +46,22 @@ public final class JobDtos {
             Instant updatedAt
     ) {
         public static JobResponse from(Job job) {
+            return from(job, job.getPayload());
+        }
+
+        /**
+         * Resource owners retain full access to their payload configuration.
+         * Cross-tenant administrative reads return a non-mutating, recursively redacted view of {@code payload}.
+         */
+        public static JobResponse from(Job job, AuthenticatedUser viewer) {
+            boolean isOwner = viewer != null && viewer.id().equals(job.getCreatedBy());
+            Map<String, Object> visiblePayload = isOwner
+                    ? job.getPayload()
+                    : LogRedactor.redactMetadata(job.getPayload());
+            return from(job, visiblePayload);
+        }
+
+        private static JobResponse from(Job job, Map<String, Object> payload) {
             return new JobResponse(
                     job.getId(),
                     job.getScheduleId(),
@@ -58,7 +76,7 @@ public final class JobDtos {
                     job.getRetryCount(),
                     job.getTimeoutMs(),
                     job.getIdempotencyKey(),
-                    job.getPayload(),
+                    payload,
                     job.getCreatedAt(),
                     job.getUpdatedAt()
             );
@@ -118,6 +136,29 @@ public final class JobDtos {
             Map<String, Object> resultSummary
     ) {
         public static JobExecutionResponse from(JobExecution ex) {
+            return from(ex, ex.getErrorMessage(), ex.getResultSummary());
+        }
+
+        /**
+         * Execution owners retain full visibility of {@code resultSummary} and {@code errorMessage}.
+         * Cross-tenant administrative reads return recursively redacted metadata without mutating stored rows.
+         */
+        public static JobExecutionResponse from(JobExecution ex, Job job, AuthenticatedUser viewer) {
+            boolean isOwner = viewer != null && job != null && viewer.id().equals(job.getCreatedBy());
+            String visibleError = (isOwner || ex.getErrorMessage() == null)
+                    ? ex.getErrorMessage()
+                    : LogRedactor.redact(ex.getErrorMessage());
+            Map<String, Object> visibleSummary = isOwner
+                    ? ex.getResultSummary()
+                    : LogRedactor.redactMetadata(ex.getResultSummary());
+            return from(ex, visibleError, visibleSummary);
+        }
+
+        private static JobExecutionResponse from(
+                JobExecution ex,
+                String errorMessage,
+                Map<String, Object> resultSummary
+        ) {
             return new JobExecutionResponse(
                     ex.getId(),
                     ex.getJobId(),
@@ -127,8 +168,8 @@ public final class JobDtos {
                     ex.getStartedAt(),
                     ex.getFinishedAt(),
                     ex.getDurationMs(),
-                    ex.getErrorMessage(),
-                    ex.getResultSummary()
+                    errorMessage,
+                    resultSummary
             );
         }
     }
@@ -151,6 +192,20 @@ public final class JobDtos {
     ) {
         public static JobLogEntry from(JobLog log) {
             return new JobLogEntry(log.getId(), log.getLevel(), log.getMessage(), log.getMetadata(), log.getLoggedAt());
+        }
+
+        public static JobLogEntry from(JobLog log, Job job, AuthenticatedUser viewer) {
+            boolean isOwner = viewer != null && job != null && viewer.id().equals(job.getCreatedBy());
+            if (isOwner) {
+                return from(log);
+            }
+            return new JobLogEntry(
+                    log.getId(),
+                    log.getLevel(),
+                    LogRedactor.redact(log.getMessage()),
+                    LogRedactor.redactMetadata(log.getMetadata()),
+                    log.getLoggedAt()
+            );
         }
     }
 

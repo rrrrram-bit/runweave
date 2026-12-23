@@ -1,6 +1,9 @@
 package com.runweave.job;
 
 import com.runweave.auth.AuthenticatedUser;
+import com.runweave.common.config.RunWeaveProperties;
+import com.runweave.common.exception.BadRequestException;
+import com.runweave.common.security.RateLimiterService;
 import jakarta.validation.Valid;
 import org.springframework.context.annotation.Profile;
 import org.springframework.data.domain.Page;
@@ -19,9 +22,15 @@ import java.util.UUID;
 public class ScheduleController {
 
     private final ScheduleService scheduleService;
+    private final RateLimiterService rateLimiterService;
+    private final RunWeaveProperties properties;
 
-    public ScheduleController(ScheduleService scheduleService) {
+    public ScheduleController(ScheduleService scheduleService,
+                              RateLimiterService rateLimiterService,
+                              RunWeaveProperties properties) {
         this.scheduleService = scheduleService;
+        this.rateLimiterService = rateLimiterService;
+        this.properties = properties;
     }
 
     @PostMapping
@@ -29,13 +38,26 @@ public class ScheduleController {
     public ScheduleDtos.ScheduleResponse createSchedule(
             @AuthenticationPrincipal AuthenticatedUser user,
             @Valid @RequestBody ScheduleDtos.CreateScheduleRequest request) {
+        rateLimiterService.checkUserLimit(
+                "schedule_create",
+                properties.rateLimit().effectiveScheduleCreate(),
+                user.id().toString()
+        );
         return scheduleService.createSchedule(user, request);
     }
 
     @GetMapping
     public Page<ScheduleDtos.ScheduleResponse> listSchedules(
             @AuthenticationPrincipal AuthenticatedUser user,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size,
             @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
+        if (page != null && page < 0) {
+            throw new BadRequestException("invalid-pagination", "page must be greater than or equal to 0");
+        }
+        if (size != null && (size < 1 || size > 100)) {
+            throw new BadRequestException("invalid-pagination", "size must be between 1 and 100");
+        }
         return scheduleService.listSchedules(user, pageable);
     }
 

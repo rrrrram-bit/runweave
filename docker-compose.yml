@@ -2,16 +2,24 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: runweave-postgres
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
     environment:
-      POSTGRES_DB: runweave
-      POSTGRES_USER: runweave
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-runweave_dev_password}
-    ports:
-      - "5432:5432"
+      POSTGRES_DB: ${POSTGRES_DB:-runweave}
+      POSTGRES_USER: ${POSTGRES_USER:-runweave}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U runweave -d runweave"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-runweave} -d ${POSTGRES_DB:-runweave}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -19,13 +27,24 @@ services:
   redis:
     image: redis:7-alpine
     container_name: runweave-redis
-    command: ["redis-server", "--appendonly", "yes"]
-    ports:
-      - "6379:6379"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -35,16 +54,28 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: runweave-api
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       SPRING_PROFILES_ACTIVE: api
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/runweave
-      SPRING_DATASOURCE_USERNAME: runweave
-      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-runweave_dev_password}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-runweave}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-runweave}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      HIKARI_MAX_POOL_SIZE: ${HIKARI_MAX_POOL_SIZE:-20}
+      HIKARI_MIN_IDLE: ${HIKARI_MIN_IDLE:-5}
+      HIKARI_INIT_FAIL_TIMEOUT_MS: ${HIKARI_INIT_FAIL_TIMEOUT_MS:-30000}
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
       RUNWEAVE_JWT_SECRET: ${RUNWEAVE_JWT_SECRET:?RUNWEAVE_JWT_SECRET must be set}
-    ports:
-      - "8080:8080"
+      RUNWEAVE_TRUST_FORWARDED_HEADERS: ${RUNWEAVE_TRUST_FORWARDED_HEADERS:-true}
+      RUNWEAVE_CORS_ALLOWED_ORIGIN_PATTERNS: ${RUNWEAVE_CORS_ALLOWED_ORIGIN_PATTERNS:-http://localhost:*,http://127.0.0.1:*}
+      RUNWEAVE_ARTIFACTS_DIR: ${RUNWEAVE_ARTIFACTS_DIR:-/var/lib/runweave/artifacts}
+    volumes:
+      - artifacts_data:/var/lib/runweave/artifacts
     depends_on:
       postgres:
         condition: service_healthy
@@ -61,14 +92,30 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: runweave-scheduler
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       SPRING_PROFILES_ACTIVE: scheduler
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/runweave
-      SPRING_DATASOURCE_USERNAME: runweave
-      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-runweave_dev_password}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-runweave}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-runweave}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      HIKARI_MAX_POOL_SIZE: ${HIKARI_MAX_POOL_SIZE:-20}
+      HIKARI_MIN_IDLE: ${HIKARI_MIN_IDLE:-5}
+      HIKARI_INIT_FAIL_TIMEOUT_MS: ${HIKARI_INIT_FAIL_TIMEOUT_MS:-30000}
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
       RUNWEAVE_JWT_SECRET: ${RUNWEAVE_JWT_SECRET:?RUNWEAVE_JWT_SECRET must be set}
+      RUNWEAVE_SCHEDULING_POOL_SIZE: ${RUNWEAVE_SCHEDULING_POOL_SIZE:-10}
+      RUNWEAVE_RETENTION_OUTBOX: ${RUNWEAVE_RETENTION_OUTBOX:-P7D}
+      RUNWEAVE_RETENTION_JOB_LOGS: ${RUNWEAVE_RETENTION_JOB_LOGS:-P30D}
+      RUNWEAVE_RETENTION_REFRESH_TOKENS: ${RUNWEAVE_RETENTION_REFRESH_TOKENS:-P7D}
+      RUNWEAVE_RETENTION_BATCH_SIZE: ${RUNWEAVE_RETENTION_BATCH_SIZE:-500}
+      RUNWEAVE_RETENTION_MAX_BATCHES: ${RUNWEAVE_RETENTION_MAX_BATCHES:-10}
+      RUNWEAVE_RETENTION_CLEANUP_INTERVAL_MS: ${RUNWEAVE_RETENTION_CLEANUP_INTERVAL_MS:-300000}
     depends_on:
       postgres:
         condition: service_healthy
@@ -79,15 +126,34 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       SPRING_PROFILES_ACTIVE: worker
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/runweave
-      SPRING_DATASOURCE_USERNAME: runweave
-      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-runweave_dev_password}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-runweave}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-runweave}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      HIKARI_MAX_POOL_SIZE: ${HIKARI_MAX_POOL_SIZE:-20}
+      HIKARI_MIN_IDLE: ${HIKARI_MIN_IDLE:-5}
+      HIKARI_INIT_FAIL_TIMEOUT_MS: ${HIKARI_INIT_FAIL_TIMEOUT_MS:-30000}
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
       RUNWEAVE_JWT_SECRET: ${RUNWEAVE_JWT_SECRET:?RUNWEAVE_JWT_SECRET must be set}
-      RUNWEAVE_WORKER_MAX_CONCURRENCY: 50
+      RUNWEAVE_SCHEDULING_POOL_SIZE: ${RUNWEAVE_SCHEDULING_POOL_SIZE:-10}
+      RUNWEAVE_WORKER_MAX_CONCURRENCY: ${RUNWEAVE_WORKER_MAX_CONCURRENCY:-50}
+      RUNWEAVE_ARTIFACTS_DIR: ${RUNWEAVE_ARTIFACTS_DIR:-/var/lib/runweave/artifacts}
+      RUNWEAVE_ARTIFACTS_STAGED_RETENTION: ${RUNWEAVE_ARTIFACTS_STAGED_RETENTION:-PT1H}
+      RUNWEAVE_ARTIFACTS_ORPHAN_RETENTION: ${RUNWEAVE_ARTIFACTS_ORPHAN_RETENTION:-PT24H}
+      RUNWEAVE_ARTIFACTS_READY_RETENTION: ${RUNWEAVE_ARTIFACTS_READY_RETENTION:-P30D}
+      RUNWEAVE_ARTIFACTS_DELETING_RECOVERY_TIMEOUT: ${RUNWEAVE_ARTIFACTS_DELETING_RECOVERY_TIMEOUT:-PT5M}
+      RUNWEAVE_ARTIFACTS_CLEANUP_INTERVAL_MS: ${RUNWEAVE_ARTIFACTS_CLEANUP_INTERVAL_MS:-300000}
+      RUNWEAVE_ARTIFACTS_CLEANUP_BATCH_SIZE: ${RUNWEAVE_ARTIFACTS_CLEANUP_BATCH_SIZE:-100}
+    volumes:
+      - artifacts_data:/var/lib/runweave/artifacts
     depends_on:
       postgres:
         condition: service_healthy
@@ -95,17 +161,27 @@ services:
         condition: service_healthy
 
   web:
-    profiles: ["frontend"]
     build:
       context: ./frontend
       dockerfile: Dockerfile
     container_name: runweave-web
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     ports:
-      - "3000:80"
+      - "${RUNWEAVE_WEB_BIND:-127.0.0.1}:${RUNWEAVE_WEB_PORT:-3000}:8080"
     depends_on:
       api:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
 
 volumes:
   postgres_data:
   redis_data:
+  artifacts_data:

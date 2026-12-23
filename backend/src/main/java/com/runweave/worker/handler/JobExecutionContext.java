@@ -12,7 +12,9 @@ public record JobExecutionContext(
         UUID executionId,
         int attemptNumber,
         Map<String, Object> payload,
-        ExecutionControl executionControl
+        ExecutionControl executionControl,
+        long leaseEpoch,
+        String idempotencyKey
 ) {
 
     public JobExecutionContext(
@@ -21,7 +23,17 @@ public record JobExecutionContext(
             int attemptNumber,
             Map<String, Object> payload
     ) {
-        this(jobId, executionId, attemptNumber, payload, ExecutionControl.unbounded());
+        this(jobId, executionId, attemptNumber, payload, ExecutionControl.unbounded(), 1L, null);
+    }
+
+    public JobExecutionContext(
+            UUID jobId,
+            UUID executionId,
+            int attemptNumber,
+            Map<String, Object> payload,
+            ExecutionControl executionControl
+    ) {
+        this(jobId, executionId, attemptNumber, payload, executionControl, 1L, null);
     }
 
     public JobExecutionContext {
@@ -32,6 +44,18 @@ public record JobExecutionContext(
         }
         payload = JobPayloadSupport.deepFreezeMap(payload, "payload");
         Objects.requireNonNull(executionControl, "executionControl must not be null");
+        if (leaseEpoch < 1L) {
+            throw new IllegalArgumentException("leaseEpoch must be >= 1");
+        }
+    }
+
+    /**
+     * Returns the stable job-level idempotency key used for downstream webhook deduplication.
+     */
+    public String effectiveIdempotencyKey() {
+        return (idempotencyKey != null && !idempotencyKey.isBlank())
+                ? idempotencyKey
+                : "job:" + jobId;
     }
 }
 

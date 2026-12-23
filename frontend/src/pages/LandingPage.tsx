@@ -138,7 +138,15 @@ const DOC_SNIPPETS = [
   "jobType": "REPORT_GENERATION",
   "cronExpression": "0 0 * * * *",
   "timezone": "UTC",
-  "misfirePolicy": "FIRE_ONCE"
+  "misfirePolicy": "FIRE_ONCE",
+  "payload": {
+    "reportType": "hourly-reconciliation",
+    "format": "PDF",
+    "title": "Hourly Reconciliation Report",
+    "sections": [
+      { "name": "Executive Summary", "type": "TEXT", "content": "Hourly summary." }
+    ]
+  }
 }`,
   },
 ] as const;

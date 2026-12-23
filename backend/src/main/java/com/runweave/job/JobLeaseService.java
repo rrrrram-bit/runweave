@@ -130,7 +130,7 @@ public class JobLeaseService {
             DeadLetterJob dlq = new DeadLetterJob();
             dlq.setJobId(job.getId());
             dlq.setLastExecutionId(executionId);
-            dlq.setJobSnapshot(buildJobSnapshot(job));
+            dlq.setJobSnapshot(buildRedactedJobSnapshot(job));
             dlq.setFailureReason("Worker lease expired after " + totalAttempts + " attempt(s)");
             dlq.setStackTrace(null);
             dlq.setTotalAttempts(totalAttempts);
@@ -165,7 +165,7 @@ public class JobLeaseService {
         return now.plusMillis(delayWithJitter);
     }
 
-    private Map<String, Object> buildJobSnapshot(Job job) {
+    public static Map<String, Object> buildRedactedJobSnapshot(Job job) {
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("jobId", job.getId().toString());
         snapshot.put("name", job.getName());

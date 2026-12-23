@@ -120,7 +120,8 @@ public class JobClaimService {
                 nextLeaseEpoch,
                 leaseToken,
                 leaseExpiresAt,
-                job.getTimeoutMs()
+                job.getTimeoutMs(),
+                job.getIdempotencyKey()
         );
     }
 }

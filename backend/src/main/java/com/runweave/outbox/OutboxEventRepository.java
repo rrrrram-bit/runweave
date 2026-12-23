@@ -137,6 +137,21 @@ public interface OutboxEventRepository extends JpaRepository<OutboxEvent, UUID> 
     @Query("DELETE FROM OutboxEvent e WHERE e.status = 'PUBLISHED' AND e.publishedAt < :cutoff")
     int deletePublishedBefore(@Param("cutoff") Instant cutoff);
 
+    @Modifying
+    @Query(value = """
+            DELETE FROM outbox_events
+            WHERE id IN (
+                SELECT id
+                FROM outbox_events
+                WHERE status = 'PUBLISHED'
+                  AND published_at IS NOT NULL
+                  AND published_at < :cutoff
+                ORDER BY published_at ASC, id ASC
+                LIMIT :batchSize
+            )
+            """, nativeQuery = true)
+    int deletePublishedBatchBefore(@Param("cutoff") Instant cutoff, @Param("batchSize") int batchSize);
+
     @Query(value = "SELECT * FROM outbox_events WHERE id = :id FOR UPDATE", nativeQuery = true)
     Optional<OutboxEvent> lockByIdForUpdate(@Param("id") UUID id);
 
