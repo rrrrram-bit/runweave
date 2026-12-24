@@ -3,6 +3,9 @@ package com.runweave.worker;
 import com.runweave.common.config.RunWeaveProperties;
 import com.runweave.worker.handler.CancellationReason;
 import com.runweave.worker.handler.ExecutionControl;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -11,29 +14,37 @@ import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
+import java.util.EnumMap;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * Polls PostgreSQL for eligible jobs via {@link JobClaimService}, enforces bounded local concurrency
- * using {@code maxConcurrency}, dispatches executions through {@link JobExecutionRunner}, and
- * coordinates graceful drain, forced {@link CancellationReason#WORKER_SHUTDOWN} cancellation,
- * and deferred quiescent cleanup.
+ * Signal-driven + fallback PostgreSQL job poller via {@link JobClaimService}, enforces bounded
+ * local concurrency using {@code maxConcurrency}, dispatches executions through
+ * {@link JobExecutionRunner}, and coordinates graceful drain, forced
+ * {@link CancellationReason#WORKER_SHUTDOWN} cancellation, and deferred quiescent cleanup.
  */
 @Service
 @Profile({"worker", "all"})
 public class WorkerPoller implements SmartLifecycle {
+
+    public enum WakeupReason {
+        WAKEUP,
+        FALLBACK,
+        CAPACITY_RELEASE
+    }
 
     private static final Logger log = LoggerFactory.getLogger(WorkerPoller.class);
     public static final int LIFECYCLE_PHASE = WorkerRegistrationService.LIFECYCLE_PHASE + 10;
@@ -49,6 +60,8 @@ public class WorkerPoller implements SmartLifecycle {
     private final Object lifecycleLock = new Object();
     private final Object runtimeLock = new Object();
     private final ReentrantLock pollExecutionLock = new ReentrantLock();
+    private final ReentrantLock wakeupLock = new ReentrantLock();
+    private final Condition wakeupCondition = wakeupLock.newCondition();
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean acceptingPolls = new AtomicBoolean(false);
@@ -57,9 +70,18 @@ public class WorkerPoller implements SmartLifecycle {
     private final AtomicInteger inFlightClaims = new AtomicInteger(0);
     private final AtomicInteger activeExecutions = new AtomicInteger(0);
 
+    private final EnumMap<WakeupReason, Counter> pollCycleCounters = new EnumMap<>(WakeupReason.class);
+    private final Counter claimedCounter;
+    private final Counter emptyClaimCounter;
+    private final Counter errorClaimCounter;
+
+    private boolean wakeupPending = false;
+    private boolean capacitySaturated = false;
+    private WakeupReason pendingReason = WakeupReason.FALLBACK;
+
     private volatile ScheduledExecutorService pollScheduler;
     private volatile ExecutorService executionExecutor;
-    private volatile ScheduledFuture<?> pollFuture;
+    private volatile Future<?> pollFuture;
     private volatile ExecutionControl workerControl;
 
     @Autowired
@@ -68,10 +90,22 @@ public class WorkerPoller implements SmartLifecycle {
             JobClaimService jobClaimService,
             JobExecutionRunner jobExecutionRunner,
             RunWeaveProperties properties,
-            @Value("${runweave.worker.poll-initial-delay-ms:0}") long pollInitialDelayMs
+            @Value("${runweave.worker.poll-initial-delay-ms:0}") long pollInitialDelayMs,
+            MeterRegistry meterRegistry
     ) {
         this(registrationService, jobClaimService, jobExecutionRunner, properties,
-                pollInitialDelayMs, null, null, true);
+                pollInitialDelayMs, null, null, true, meterRegistry);
+    }
+
+    WorkerPoller(
+            WorkerRegistrationService registrationService,
+            JobClaimService jobClaimService,
+            JobExecutionRunner jobExecutionRunner,
+            RunWeaveProperties properties,
+            long pollInitialDelayMs
+    ) {
+        this(registrationService, jobClaimService, jobExecutionRunner, properties,
+                pollInitialDelayMs, null, null, true, new SimpleMeterRegistry());
     }
 
     WorkerPoller(
@@ -81,7 +115,7 @@ public class WorkerPoller implements SmartLifecycle {
             RunWeaveProperties properties
     ) {
         this(registrationService, jobClaimService, jobExecutionRunner, properties,
-                0L, null, null, true);
+                0L, null, null, true, new SimpleMeterRegistry());
     }
 
     WorkerPoller(
@@ -94,7 +128,7 @@ public class WorkerPoller implements SmartLifecycle {
             boolean ownsExecutors
     ) {
         this(registrationService, jobClaimService, jobExecutionRunner, properties,
-                0L, pollScheduler, executionExecutor, ownsExecutors);
+                0L, pollScheduler, executionExecutor, ownsExecutors, new SimpleMeterRegistry());
     }
 
     private WorkerPoller(
@@ -105,7 +139,8 @@ public class WorkerPoller implements SmartLifecycle {
             long pollInitialDelayMs,
             ScheduledExecutorService pollScheduler,
             ExecutorService executionExecutor,
-            boolean ownsExecutors
+            boolean ownsExecutors,
+            MeterRegistry meterRegistry
     ) {
         this.registrationService = Objects.requireNonNull(
                 registrationService, "registrationService must not be null");
@@ -119,6 +154,26 @@ public class WorkerPoller implements SmartLifecycle {
         this.pollScheduler = pollScheduler;
         this.executionExecutor = executionExecutor;
         this.ownsExecutors = ownsExecutors;
+
+        Objects.requireNonNull(meterRegistry, "meterRegistry must not be null");
+        for (WakeupReason reason : WakeupReason.values()) {
+            pollCycleCounters.put(reason, Counter.builder("runweave.worker.poll.cycles")
+                    .description("Worker polling cycles executed by wake-up trigger")
+                    .tag("trigger", reason.name())
+                    .register(meterRegistry));
+        }
+        this.claimedCounter = Counter.builder("runweave.worker.claim.attempts")
+                .description("Worker PostgreSQL claim attempt outcomes")
+                .tag("outcome", "claimed")
+                .register(meterRegistry);
+        this.emptyClaimCounter = Counter.builder("runweave.worker.claim.attempts")
+                .description("Worker PostgreSQL claim attempt outcomes")
+                .tag("outcome", "empty")
+                .register(meterRegistry);
+        this.errorClaimCounter = Counter.builder("runweave.worker.claim.attempts")
+                .description("Worker PostgreSQL claim attempt outcomes")
+                .tag("outcome", "error")
+                .register(meterRegistry);
     }
 
     @Override
@@ -143,21 +198,57 @@ public class WorkerPoller implements SmartLifecycle {
                     Objects.requireNonNull(this.pollScheduler, "pollScheduler must not be null");
                     Objects.requireNonNull(this.executionExecutor, "executionExecutor must not be null");
                 }
+                wakeupLock.lock();
+                try {
+                    this.wakeupPending = false;
+                    this.capacitySaturated = false;
+                    this.pendingReason = WakeupReason.FALLBACK;
+                } finally {
+                    wakeupLock.unlock();
+                }
                 this.acceptingPolls.set(true);
                 this.running.set(true);
             }
 
-            long pollIntervalMs = properties.worker().effectivePollIntervalMs();
-            this.pollFuture = this.pollScheduler.scheduleWithFixedDelay(
-                    this::runPollCycleSafely,
-                    this.pollInitialDelayMs,
-                    pollIntervalMs,
-                    TimeUnit.MILLISECONDS
-            );
-            log.info("WorkerPoller started for worker {} (maxConcurrency={}, pollIntervalMs={})",
+            long fallbackIntervalMs = properties.worker().effectivePollIntervalMs();
+            if (this.pollInitialDelayMs > 0L) {
+                this.pollFuture = this.pollScheduler.schedule(
+                        this::runPollerLoop, this.pollInitialDelayMs, TimeUnit.MILLISECONDS);
+            } else {
+                this.pollFuture = this.pollScheduler.submit(this::runPollerLoop);
+            }
+            log.info("WorkerPoller started for worker {} (maxConcurrency={}, fallbackPollIntervalMs={}, wakeupEnabled={})",
                     registrationService.getWorkerId(),
                     properties.worker().maxConcurrency(),
-                    pollIntervalMs);
+                    fallbackIntervalMs,
+                    properties.worker().wakeupEnabled());
+        }
+    }
+
+    /**
+     * Signals the idle polling loop to wake immediately and check PostgreSQL for ready jobs.
+     * Safe to invoke from any thread; co-occurring notifications are coalesced without loss.
+     */
+    public void signalWakeup() {
+        signalWakeup(WakeupReason.WAKEUP);
+    }
+
+    private void signalWakeup(WakeupReason reason) {
+        if (!acceptingPolls.get()) {
+            return;
+        }
+        wakeupLock.lock();
+        try {
+            if (!acceptingPolls.get()) {
+                return;
+            }
+            if (!wakeupPending || reason == WakeupReason.WAKEUP) {
+                pendingReason = reason;
+            }
+            wakeupPending = true;
+            wakeupCondition.signalAll();
+        } finally {
+            wakeupLock.unlock();
         }
     }
 
@@ -167,9 +258,17 @@ public class WorkerPoller implements SmartLifecycle {
             if (!running.compareAndSet(true, false)) {
                 return;
             }
-            // 1. Stop accepting new poll cycles and cancel future scheduled polling without interrupting in-flight claims
+            // 1. Stop accepting new poll cycles and wake any idle wait without interrupting in-flight claims
             acceptingPolls.set(false);
-            ScheduledFuture<?> future = this.pollFuture;
+            wakeupLock.lock();
+            try {
+                wakeupPending = false;
+                capacitySaturated = false;
+                wakeupCondition.signalAll();
+            } finally {
+                wakeupLock.unlock();
+            }
+            Future<?> future = this.pollFuture;
             this.pollFuture = null;
             if (future != null) {
                 future.cancel(false);
@@ -247,7 +346,47 @@ public class WorkerPoller implements SmartLifecycle {
         return LIFECYCLE_PHASE;
     }
 
-    private void runPollCycleSafely() {
+    private void runPollerLoop() {
+        long fallbackIntervalMs = properties.worker().effectivePollIntervalMs();
+        while (acceptingPolls.get() && !Thread.currentThread().isInterrupted()) {
+            WakeupReason reason = consumeWakeupReason();
+            pollCycleCounters.get(reason).increment();
+            pollOnceSafely();
+            if (!acceptingPolls.get() || Thread.currentThread().isInterrupted()) {
+                break;
+            }
+            awaitNextCycle(fallbackIntervalMs);
+        }
+    }
+
+    private WakeupReason consumeWakeupReason() {
+        wakeupLock.lock();
+        try {
+            WakeupReason reason = wakeupPending ? pendingReason : WakeupReason.FALLBACK;
+            wakeupPending = false;
+            capacitySaturated = false;
+            pendingReason = WakeupReason.FALLBACK;
+            return reason;
+        } finally {
+            wakeupLock.unlock();
+        }
+    }
+
+    private void awaitNextCycle(long fallbackIntervalMs) {
+        long remainingNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(1L, fallbackIntervalMs));
+        wakeupLock.lock();
+        try {
+            while (acceptingPolls.get() && !wakeupPending && remainingNanos > 0L) {
+                remainingNanos = wakeupCondition.awaitNanos(remainingNanos);
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        } finally {
+            wakeupLock.unlock();
+        }
+    }
+
+    private void pollOnceSafely() {
         try {
             pollOnce();
         } catch (RuntimeException ex) {
@@ -274,6 +413,15 @@ public class WorkerPoller implements SmartLifecycle {
         String workerId = registrationService.getWorkerId();
         while (acceptingPolls.get()) {
             if (!capacitySemaphore.tryAcquire()) {
+                wakeupLock.lock();
+                try {
+                    if (capacitySemaphore.availablePermits() > 0 && acceptingPolls.get()) {
+                        continue;
+                    }
+                    capacitySaturated = true;
+                } finally {
+                    wakeupLock.unlock();
+                }
                 return;
             }
 
@@ -289,9 +437,11 @@ public class WorkerPoller implements SmartLifecycle {
             try {
                 Optional<ClaimedJob> claimedOpt = jobClaimService.tryClaimNext(workerId);
                 if (claimedOpt.isEmpty()) {
+                    emptyClaimCounter.increment();
                     log.debug("No queued jobs available for worker {}", workerId);
                     return;
                 }
+                claimedCounter.increment();
 
                 ClaimedJob claimed = claimedOpt.get();
                 log.info("Claimed job {} execution {} (type={}, attempt={}) for worker {}",
@@ -306,6 +456,7 @@ public class WorkerPoller implements SmartLifecycle {
                 dispatchExecution(claimed, parentControl);
                 dispatched = true;
             } catch (RuntimeException ex) {
+                errorClaimCounter.increment();
                 log.warn("Failed to claim or dispatch job for worker {} ({})",
                         workerId, ex.getClass().getSimpleName());
                 return;
@@ -340,6 +491,7 @@ public class WorkerPoller implements SmartLifecycle {
                             claimed.jobId(), claimed.executionId(), ex.getClass().getSimpleName());
                 } finally {
                     capacitySemaphore.release();
+                    signalCapacityReleasedIfWaiting();
                     synchronized (runtimeLock) {
                         activeExecutions.decrementAndGet();
                         runtimeLock.notifyAll();
@@ -354,6 +506,26 @@ public class WorkerPoller implements SmartLifecycle {
             }
             maybeCompleteShutdownIfQuiescent();
             throw ex;
+        }
+    }
+
+    private void signalCapacityReleasedIfWaiting() {
+        if (!acceptingPolls.get()) {
+            return;
+        }
+        wakeupLock.lock();
+        try {
+            if (!acceptingPolls.get() || !capacitySaturated) {
+                return;
+            }
+            capacitySaturated = false;
+            if (!wakeupPending) {
+                pendingReason = WakeupReason.CAPACITY_RELEASE;
+                wakeupPending = true;
+            }
+            wakeupCondition.signalAll();
+        } finally {
+            wakeupLock.unlock();
         }
     }
 

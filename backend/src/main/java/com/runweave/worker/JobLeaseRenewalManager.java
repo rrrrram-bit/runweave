@@ -220,7 +220,7 @@ public class JobLeaseRenewalManager implements AutoCloseable {
         }
     }
 
-    private void mirrorLeaseToRedisQuietly(ClaimedJob claim, Instant newExpiry, boolean removeQueued) {
+    private void mirrorLeaseToRedisQuietly(ClaimedJob claim, Instant newExpiry) {
         if (redisMirrorExecutor.isShutdown()) {
             return;
         }
@@ -229,14 +229,6 @@ public class JobLeaseRenewalManager implements AutoCloseable {
         long expiresAtEpochMs = newExpiry.toEpochMilli();
         try {
             redisMirrorExecutor.execute(() -> {
-                if (removeQueued) {
-                    try {
-                        redisQueueService.removeQueued(jobId);
-                    } catch (Exception ex) {
-                        log.warn("Best-effort Redis queued cleanup failed for job {}: {}",
-                                jobId, ex.getClass().getSimpleName());
-                    }
-                }
                 try {
                     redisQueueService.registerLease(jobId, executionId, expiresAtEpochMs);
                 } catch (Exception ex) {
@@ -441,7 +433,7 @@ public class JobLeaseRenewalManager implements AutoCloseable {
                         confirmedOnce = true;
                         log.debug("Renewed lease for job {} execution {} epoch {}",
                                 currentClaim.jobId(), currentClaim.executionId(), currentClaim.leaseEpoch());
-                        mirrorLeaseToRedisQuietly(currentClaim, renewedExpiry.get(), initialAttempt);
+                        mirrorLeaseToRedisQuietly(currentClaim, renewedExpiry.get());
                         long remainingSafetyNanos = (lastConfirmedNanos + safetyWindowNanos) - finishNanos;
                         long nextDelayNanos = Math.min(renewalIntervalNanos, remainingSafetyNanos);
                         return RenewalOutcome.scheduleAfter(nextDelayNanos);

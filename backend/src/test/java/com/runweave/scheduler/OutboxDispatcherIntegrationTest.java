@@ -4,16 +4,18 @@ import com.runweave.common.config.RunWeaveProperties;
 import com.runweave.common.domain.JobPriority;
 import com.runweave.common.domain.OutboxStatus;
 import com.runweave.common.redis.RedisKeys;
-import com.runweave.job.RedisQueueService;
 import com.runweave.outbox.OutboxEvent;
 import com.runweave.outbox.OutboxEventRepository;
 import com.runweave.outbox.OutboxPublisher;
+import com.runweave.outbox.WorkerWakeupPublisher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.listener.ChannelTopic;
+import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
@@ -70,7 +72,7 @@ class OutboxDispatcherIntegrationTest {
     private OutboxEventRepository outboxEventRepository;
 
     @Autowired
-    private RedisQueueService redisQueueService;
+    private WorkerWakeupPublisher workerWakeupPublisher;
 
     @Autowired
     private RunWeaveProperties properties;
@@ -88,61 +90,97 @@ class OutboxDispatcherIntegrationTest {
     }
 
     @Test
-    void readyEventPublishedToCorrectPriorityQueueAndMarkedPublished() {
-        UUID jobId = UUID.randomUUID();
-        outboxPublisher.enqueueReady(jobId, JobPriority.HIGH, "JOB_ENQUEUE_READY");
+    void readyEventPublishesWakeupNotificationAndMarkedPublished() throws Exception {
+        CountDownLatch subscribed = new CountDownLatch(1);
+        List<String> messages = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch messageReceived = new CountDownLatch(1);
 
-        outboxDispatcher.dispatchPendingEvents();
+        RedisMessageListenerContainer listener = new RedisMessageListenerContainer();
+        listener.setConnectionFactory(Objects.requireNonNull(redisTemplate.getConnectionFactory()));
+        listener.addMessageListener((msg, pattern) -> {
+            messages.add(new String(msg.getBody()));
+            messageReceived.countDown();
+        }, ChannelTopic.of(RedisKeys.WORKER_WAKEUP_CHANNEL));
+        listener.afterPropertiesSet();
+        listener.start();
+        try {
+            subscribed.countDown();
+            UUID jobId = UUID.randomUUID();
+            outboxPublisher.enqueueReady(jobId, JobPriority.HIGH, "JOB_ENQUEUE_READY");
 
-        List<String> highQueue = redisTemplate.opsForList().range(RedisKeys.readyQueue(JobPriority.HIGH), 0, -1);
-        assertThat(highQueue).containsExactly(jobId.toString());
-        assertThat(redisTemplate.opsForSet().isMember(RedisKeys.QUEUED_SET, jobId.toString())).isTrue();
+            outboxDispatcher.dispatchPendingEvents();
 
-        List<OutboxEvent> all = outboxEventRepository.findAll();
-        assertThat(all).hasSize(1);
-        OutboxEvent event = all.getFirst();
-        assertThat(event.getStatus()).isEqualTo(OutboxStatus.PUBLISHED);
-        assertThat(event.getClaimToken()).isNull();
-        assertThat(event.getLockedBy()).isNull();
-        assertThat(event.getPublishedAt()).isNotNull();
+            assertThat(messageReceived.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(messages).contains(WorkerWakeupPublisher.SOURCE_OUTBOX_DISPATCHER);
+
+            List<OutboxEvent> all = outboxEventRepository.findAll();
+            assertThat(all).hasSize(1);
+            OutboxEvent event = all.getFirst();
+            assertThat(event.getStatus()).isEqualTo(OutboxStatus.PUBLISHED);
+            assertThat(event.getClaimToken()).isNull();
+            assertThat(event.getLockedBy()).isNull();
+            assertThat(event.getPublishedAt()).isNotNull();
+        } finally {
+            listener.stop();
+            listener.destroy();
+        }
     }
 
     @Test
-    void delayedEventAddedWithCorrectTimestampAndMarkedPublished() {
+    void delayedEventValidatedAndMarkedPublished() {
         UUID jobId = UUID.randomUUID();
         Instant executeAt = Instant.now().plusSeconds(120);
         outboxPublisher.enqueueDelayed(jobId, JobPriority.NORMAL, executeAt);
 
         outboxDispatcher.dispatchPendingEvents();
 
-        Double score = redisTemplate.opsForZSet().score(RedisKeys.DELAYED_QUEUE, jobId.toString());
-        assertThat(score).isNotNull();
-        assertThat(score.longValue()).isEqualTo(executeAt.toEpochMilli());
-
         OutboxEvent event = outboxEventRepository.findAll().getFirst();
         assertThat(event.getStatus()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(event.getPublishedAt()).isNotNull();
     }
 
     @Test
-    void failedPublishingIncrementsRetryCountAndSchedulesRetry() {
-        UUID jobId = UUID.randomUUID();
-        outboxPublisher.enqueueReady(jobId, JobPriority.CRITICAL, "JOB_ENQUEUE_READY");
+    void redisUnavailableDuringDispatchMarksValidOutboxEventsPublishedWithoutFalseFailure() {
+        List<UUID> jobIds = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+        for (UUID jobId : jobIds) {
+            OutboxEvent pending = new OutboxEvent();
+            pending.setAggregateType("JOB");
+            pending.setAggregateId(jobId);
+            pending.setEventType("JOB_ENQUEUE_READY");
+            pending.setPayload(Map.of("jobId", jobId.toString(), "priority", JobPriority.CRITICAL.name()));
+            outboxEventRepository.save(pending);
+        }
 
-        RedisQueueService failingRedis = mock(RedisQueueService.class);
-        doThrow(new RuntimeException("Redis connection refused"))
-                .when(failingRedis).atomicEnqueueReady(any(), any());
+        org.springframework.data.redis.core.StringRedisTemplate failingTemplate =
+                mock(org.springframework.data.redis.core.StringRedisTemplate.class);
+        doThrow(new org.springframework.data.redis.RedisConnectionFailureException("Redis connection refused"))
+                .when(failingTemplate).convertAndSend(any(), any());
 
-        OutboxDispatcher failingDispatcher = new OutboxDispatcher(
-                outboxEventRepository, failingRedis, properties, "failing-dispatcher-1");
-        failingDispatcher.dispatchPendingEvents();
+        io.micrometer.core.instrument.simple.SimpleMeterRegistry registry =
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        WorkerWakeupPublisher bestEffortPublisher = new WorkerWakeupPublisher(
+                failingTemplate, properties, registry);
+        OutboxDispatcher dispatcherWithDownRedis = new OutboxDispatcher(
+                outboxEventRepository, bestEffortPublisher, properties, "redis-down-dispatcher", registry);
 
-        OutboxEvent event = outboxEventRepository.findAll().getFirst();
-        assertThat(event.getStatus()).isEqualTo(OutboxStatus.PENDING);
-        assertThat(event.getRetryCount()).isEqualTo(1);
-        assertThat(event.getClaimToken()).isNull();
-        assertThat(event.getLockedBy()).isNull();
-        assertThat(event.getLastError()).contains("Redis connection refused");
-        assertThat(event.getNextAttemptAt()).isAfter(event.getCreatedAt());
+        dispatcherWithDownRedis.dispatchPendingEvents();
+
+        List<OutboxEvent> events = outboxEventRepository.findAll();
+        assertThat(events).hasSize(3).allSatisfy(event -> {
+            assertThat(event.getStatus()).isEqualTo(OutboxStatus.PUBLISHED);
+            assertThat(event.getRetryCount()).isZero();
+            assertThat(event.getClaimToken()).isNull();
+            assertThat(event.getLockedBy()).isNull();
+            assertThat(event.getLastError()).isNull();
+            assertThat(event.getPublishedAt()).isNotNull();
+        });
+        // Attempted once per batch rather than failing or retrying valid PostgreSQL work
+        assertThat(registry.get("runweave.worker.wakeup.published")
+                .tag("source", WorkerWakeupPublisher.SOURCE_OUTBOX_DISPATCHER)
+                .tag("outcome", "failed")
+                .counter()
+                .count()).isEqualTo(1.0);
+        assertThat(registry.get("runweave.outbox.dispatch.failures").counter().count()).isZero();
     }
 
     @Test
@@ -294,13 +332,13 @@ class OutboxDispatcherIntegrationTest {
         outboxEventRepository.recoverExpiredProcessing();
         outboxEventRepository.claimBatch("active-dispatcher", 30, 10);
 
-        RedisQueueService mockRedis = mock(RedisQueueService.class);
+        WorkerWakeupPublisher mockPublisher = mock(WorkerWakeupPublisher.class);
         OutboxDispatcher staleDispatcher = new OutboxDispatcher(
-                outboxEventRepository, mockRedis, properties, "stale-dispatcher");
+                outboxEventRepository, mockPublisher, properties, "stale-dispatcher");
 
         staleDispatcher.processClaimedEvent(staleClaim);
 
-        verifyNoInteractions(mockRedis);
+        verifyNoInteractions(mockPublisher);
     }
 
     @Test
@@ -313,15 +351,13 @@ class OutboxDispatcherIntegrationTest {
         OutboxEvent oldClaim = oldClaims.getFirst();
 
         AtomicBoolean firstInvocation = new AtomicBoolean(true);
-        AtomicBoolean firstEnqueueResult = new AtomicBoolean(false);
         AtomicReference<OutboxEvent> newClaimRef = new AtomicReference<>();
 
-        RedisQueueService claimStealingQueue = new RedisQueueService(redisTemplate) {
+        WorkerWakeupPublisher claimStealingPublisher = new WorkerWakeupPublisher(redisTemplate, properties) {
             @Override
-            public boolean atomicEnqueueReady(UUID targetJobId, JobPriority targetPriority) {
-                boolean enqueued = super.atomicEnqueueReady(targetJobId, targetPriority);
+            public boolean publishWakeupQuietly(String source) {
+                boolean sent = super.publishWakeupQuietly(source);
                 if (firstInvocation.compareAndSet(true, false)) {
-                    firstEnqueueResult.set(enqueued);
                     jdbcTemplate.update(
                             "UPDATE outbox_events SET locked_until = clock_timestamp() - INTERVAL '5 seconds' WHERE id = ?",
                             oldClaim.getId()
@@ -332,15 +368,14 @@ class OutboxDispatcherIntegrationTest {
                     assertThat(reclaimed).hasSize(1);
                     newClaimRef.set(reclaimed.getFirst());
                 }
-                return enqueued;
+                return sent;
             }
         };
 
         OutboxDispatcher oldDispatcher = new OutboxDispatcher(
-                outboxEventRepository, claimStealingQueue, properties, "dispatcher-old");
+                outboxEventRepository, claimStealingPublisher, properties, "dispatcher-old");
         oldDispatcher.processClaimedEvent(oldClaim);
 
-        assertThat(firstEnqueueResult.get()).isTrue();
         OutboxEvent newClaim = newClaimRef.get();
         assertThat(newClaim).isNotNull();
         assertThat(newClaim.getClaimToken()).isNotEqualTo(oldClaim.getClaimToken());
@@ -354,12 +389,8 @@ class OutboxDispatcherIntegrationTest {
         assertThat(afterOldDispatch.getRetryCount()).isEqualTo(1);
 
         OutboxDispatcher newDispatcher = new OutboxDispatcher(
-                outboxEventRepository, redisQueueService, properties, "dispatcher-new");
+                outboxEventRepository, workerWakeupPublisher, properties, "dispatcher-new");
         newDispatcher.processClaimedEvent(newClaim);
-
-        List<String> highQueue = redisTemplate.opsForList().range(RedisKeys.readyQueue(JobPriority.HIGH), 0, -1);
-        assertThat(highQueue).containsExactly(jobId.toString());
-        assertThat(redisTemplate.opsForSet().isMember(RedisKeys.QUEUED_SET, jobId.toString())).isTrue();
 
         OutboxEvent finalEvent = outboxEventRepository.findById(oldClaim.getId()).orElseThrow();
         assertThat(finalEvent.getStatus()).isEqualTo(OutboxStatus.PUBLISHED);

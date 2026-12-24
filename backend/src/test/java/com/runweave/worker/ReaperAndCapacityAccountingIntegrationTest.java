@@ -522,8 +522,6 @@ class ReaperAndCapacityAccountingIntegrationTest {
                         sched.outboxClaimLockSeconds(),
                         sched.promoteBatchSize(),
                         sched.scheduleBatchSize(),
-                        sched.reconcileBatchSize(),
-                        sched.reconcileStaleSeconds(),
                         1
                 ),
                 properties.retry(),

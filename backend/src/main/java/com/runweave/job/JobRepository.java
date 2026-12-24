@@ -11,7 +11,6 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
-import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -47,27 +46,6 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
             FOR UPDATE SKIP LOCKED
             """, nativeQuery = true)
     List<Job> findDueDelayedOrRetryJobs(@Param("batchSize") int batchSize);
-
-    @Query("SELECT j.id FROM Job j WHERE j.id IN :ids AND j.status = 'QUEUED' AND j.activeExecutionId IS NULL")
-    List<UUID> findQueuedUnclaimedIds(@Param("ids") Collection<UUID> ids);
-
-    @Query("SELECT j.id FROM Job j WHERE j.id IN :ids AND j.status IN ('PENDING', 'RETRY_SCHEDULED')")
-    List<UUID> findDelayedOrRetryIds(@Param("ids") Collection<UUID> ids);
-
-    @Query(value = """
-            SELECT j.* FROM jobs j
-            WHERE j.status = 'QUEUED'
-              AND j.active_execution_id IS NULL
-              AND j.updated_at < :staleCutoff
-              AND NOT EXISTS (
-                  SELECT 1 FROM outbox_events o
-                  WHERE o.aggregate_id = j.id AND o.status IN ('PENDING', 'PROCESSING')
-              )
-            ORDER BY j.updated_at ASC
-            LIMIT :batchSize
-            """, nativeQuery = true)
-    List<Job> findStaleQueuedJobsForReconciliation(@Param("staleCutoff") Instant staleCutoff,
-                                                   @Param("batchSize") int batchSize);
 
     @Query(value = """
             SELECT id FROM jobs

@@ -34,7 +34,8 @@ public record RunWeaveProperties(
             @Positive long leaseRenewalIntervalMs,
             @Positive long leaseDurationMs,
             @DefaultValue("30000") @Positive long shutdownGracePeriodMs,
-            @DefaultValue("5000") @Positive long shutdownCleanupTimeoutMs
+            @DefaultValue("5000") @Positive long shutdownCleanupTimeoutMs,
+            @DefaultValue("true") boolean wakeupEnabled
     ) {
         @ConstructorBinding
         public WorkerProperties {
@@ -49,7 +50,21 @@ public record RunWeaveProperties(
                 long leaseDurationMs
         ) {
             this(maxConcurrency, pollIntervalMs, heartbeatIntervalMs, heartbeatTtlSeconds,
-                    leaseRenewalIntervalMs, leaseDurationMs, 30_000L, 5_000L);
+                    leaseRenewalIntervalMs, leaseDurationMs, 30_000L, 5_000L, true);
+        }
+
+        public WorkerProperties(
+                int maxConcurrency,
+                long pollIntervalMs,
+                long heartbeatIntervalMs,
+                long heartbeatTtlSeconds,
+                long leaseRenewalIntervalMs,
+                long leaseDurationMs,
+                long shutdownGracePeriodMs,
+                long shutdownCleanupTimeoutMs
+        ) {
+            this(maxConcurrency, pollIntervalMs, heartbeatIntervalMs, heartbeatTtlSeconds,
+                    leaseRenewalIntervalMs, leaseDurationMs, shutdownGracePeriodMs, shutdownCleanupTimeoutMs, true);
         }
 
         public long effectivePollIntervalMs() {
@@ -97,8 +112,6 @@ public record RunWeaveProperties(
             @Min(1) int outboxClaimLockSeconds,
             @Min(1) int promoteBatchSize,
             @Min(1) int scheduleBatchSize,
-            @Min(1) int reconcileBatchSize,
-            @Min(1) int reconcileStaleSeconds,
             @Min(1) int reaperBatchSize
     ) {
         public long effectiveOutboxPollIntervalMs() {
@@ -119,14 +132,6 @@ public record RunWeaveProperties(
 
         public int effectiveScheduleBatchSize() {
             return scheduleBatchSize > 0 ? scheduleBatchSize : 50;
-        }
-
-        public int effectiveReconcileBatchSize() {
-            return reconcileBatchSize > 0 ? reconcileBatchSize : 100;
-        }
-
-        public int effectiveReconcileStaleSeconds() {
-            return reconcileStaleSeconds > 0 ? reconcileStaleSeconds : 60;
         }
 
         public int effectiveReaperBatchSize() {

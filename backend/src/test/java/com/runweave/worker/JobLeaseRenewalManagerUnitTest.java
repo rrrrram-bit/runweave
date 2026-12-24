@@ -68,7 +68,7 @@ class JobLeaseRenewalManagerUnitTest {
         properties = new RunWeaveProperties(
                 new RunWeaveProperties.JwtProperties("0123456789abcdef0123456789abcdef", 900, 604800),
                 new RunWeaveProperties.WorkerProperties(2, 250, 10_000, 30, 50, 600),
-                new RunWeaveProperties.SchedulerProperties(1000, 15000, 30000, 15000, 250, 10, 120, 50, 50, 100, 60, 50),
+                new RunWeaveProperties.SchedulerProperties(1000, 15000, 30000, 15000, 250, 10, 120, 50, 50, 50),
                 new RunWeaveProperties.RetryProperties(300_000),
                 new RunWeaveProperties.RateLimitProperties(false,
                         new RunWeaveProperties.RateLimitProperties.LimitPolicy(5, 60),
