@@ -22,3 +22,6 @@ Thumbs.db
 !.env.example
 !**/.env.example
 *.tsbuildinfo
+
+# Benchmark outputs
+benchmark-results/
