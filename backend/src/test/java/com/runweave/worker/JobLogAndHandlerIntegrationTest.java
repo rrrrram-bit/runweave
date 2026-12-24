@@ -3,6 +3,7 @@ package com.runweave.worker;
 import com.runweave.auth.User;
 import com.runweave.auth.UserRepository;
 import com.runweave.common.domain.ExecutionStatus;
+import com.runweave.common.domain.JobPriority;
 import com.runweave.common.domain.JobStatus;
 import com.runweave.common.domain.JobType;
 import com.runweave.common.domain.LogLevel;
@@ -69,6 +70,8 @@ class JobLogAndHandlerIntegrationTest {
     }
 
     @Autowired private JobHandlerRegistry handlerRegistry;
+    @Autowired private JobClaimService jobClaimService;
+    @Autowired private JobExecutionRunner jobExecutionRunner;
     @Autowired private JobLogService jobLogService;
     @Autowired private JobLogRepository jobLogRepository;
     @Autowired private UserRepository userRepository;
@@ -78,6 +81,7 @@ class JobLogAndHandlerIntegrationTest {
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private PlatformTransactionManager transactionManager;
 
+    private User testUser;
     private UUID executionId;
     private UUID jobId;
 
@@ -95,6 +99,7 @@ class JobLogAndHandlerIntegrationTest {
         user.setPasswordHash("$2a$10$hash");
         user.setFullName("Handler Tester");
         user = userRepository.save(user);
+        this.testUser = user;
 
         Worker worker = new Worker();
         worker.setId("worker-handler-test-" + UUID.randomUUID());
@@ -235,6 +240,73 @@ class JobLogAndHandlerIntegrationTest {
                 executionId, 0L, PageRequest.of(0, 30));
         assertThat(afterRollback).anyMatch(entry ->
                 "Committed independently despite outer rollback".equals(entry.getMessage()));
+    }
+
+    @Test
+    void runnerBatchesNormalExecutionLifecycleLogsIntoPostgresAndFlushesErrorsWithRedaction() {
+        Worker worker = new Worker();
+        worker.setId("worker-batch-log-" + UUID.randomUUID());
+        worker.setHostname("localhost");
+        worker.setStatus(WorkerStatus.ACTIVE);
+        worker.setMaxConcurrency(4);
+        worker.setActiveJobs(0);
+        workerRepository.save(worker);
+
+        Job okJob = new Job();
+        okJob.setCreatedBy(testUser.getId());
+        okJob.setName("batch-log-ok");
+        okJob.setJobType(JobType.DATA_SYNC);
+        okJob.setPriority(JobPriority.NORMAL);
+        okJob.setStatus(JobStatus.QUEUED);
+        okJob.setPayload(Map.of("source", "orders", "destination", "warehouse", "recordCount", 100, "batchSize", 50));
+        okJob = jobRepository.save(okJob);
+
+        ClaimedJob okClaim = jobClaimService.tryClaimNext(worker.getId()).orElseThrow();
+        FinalizationResult okResult = jobExecutionRunner.execute(okClaim);
+        assertThat(okResult.outcome()).isEqualTo(FinalizationOutcome.COMPLETED);
+
+        List<JobLog> okLogs = jobLogRepository.findByExecutionIdAndIdGreaterThanOrderByIdAsc(
+                okClaim.executionId(), 0L, PageRequest.of(0, 20));
+        assertThat(okLogs).hasSize(4);
+        assertThat(okLogs.get(0).getLevel()).isEqualTo(LogLevel.INFO);
+        assertThat(okLogs.get(0).getMessage()).contains("Starting execution attempt");
+        assertThat(okLogs.get(1).getLevel()).isEqualTo(LogLevel.INFO);
+        assertThat(okLogs.get(1).getMessage()).contains("Starting simulated data sync");
+        assertThat(okLogs.get(2).getLevel()).isEqualTo(LogLevel.INFO);
+        assertThat(okLogs.get(2).getMessage()).contains("Completed simulated data sync");
+        assertThat(okLogs.get(3).getLevel()).isEqualTo(LogLevel.INFO);
+        assertThat(okLogs.get(3).getMessage()).contains("Execution completed");
+
+        Job failJob = new Job();
+        failJob.setCreatedBy(testUser.getId());
+        failJob.setName("batch-log-fail");
+        failJob.setJobType(JobType.DATA_SYNC);
+        failJob.setPriority(JobPriority.NORMAL);
+        failJob.setStatus(JobStatus.QUEUED);
+        failJob.setMaxRetries(0);
+        failJob.setPayload(Map.of(
+                "source", "orders",
+                "destination", "warehouse",
+                "simulateFailure", true,
+                "failureReason", "Connection failed with password=secret-abc-123 and Authorization: Bearer tok-abc-123"
+        ));
+        failJob = jobRepository.save(failJob);
+
+        ClaimedJob failClaim = jobClaimService.tryClaimNext(worker.getId()).orElseThrow();
+        FinalizationResult failResult = jobExecutionRunner.execute(failClaim);
+        assertThat(failResult.outcome()).isEqualTo(FinalizationOutcome.FAILED_DEAD_LETTERED);
+
+        List<JobLog> failLogs = jobLogRepository.findByExecutionIdAndIdGreaterThanOrderByIdAsc(
+                failClaim.executionId(), 0L, PageRequest.of(0, 20));
+        assertThat(failLogs).hasSize(4);
+        assertThat(failLogs.get(0).getLevel()).isEqualTo(LogLevel.INFO);
+        assertThat(failLogs.get(1).getLevel()).isEqualTo(LogLevel.INFO);
+        assertThat(failLogs.get(2).getLevel()).isEqualTo(LogLevel.ERROR);
+        assertThat(failLogs.get(2).getMessage())
+                .doesNotContain("secret-abc-123")
+                .doesNotContain("tok-abc-123")
+                .contains("[REDACTED]");
+        assertThat(failLogs.get(3).getLevel()).isEqualTo(LogLevel.ERROR);
     }
 }
 

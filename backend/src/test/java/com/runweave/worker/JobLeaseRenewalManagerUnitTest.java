@@ -84,9 +84,183 @@ class JobLeaseRenewalManagerUnitTest {
     }
 
     @Test
-    void confirmedLeaseLossCancelsExecutionControlWithLeaseLost() {
+    void startRenewalSkipsImmediateDatabaseCallAndSchedulesPeriodicRenewal() {
+        ScheduledThreadPoolExecutor controlledExecutor = mock(ScheduledThreadPoolExecutor.class);
+        when(controlledExecutor.schedule(any(Runnable.class), anyLong(), any(TimeUnit.class)))
+                .thenReturn(mock(ScheduledFuture.class));
+
+        JobLeaseRenewalManager manager = new JobLeaseRenewalManager(
+                jobRepository, redisQueueService, properties, transactionManager,
+                controlledExecutor, fakeNanoTime::get, false);
+
+        ExecutionControl control = ExecutionControl.unbounded();
+        try (var ignored = manager.startRenewal(sampleClaim("w1"), control)) {
+            assertThat(control.isCancelled()).isFalse();
+            verify(jobRepository, never()).renewLeaseFenced(any(), any(), any(), anyLong(), any(), anyLong());
+            verify(redisQueueService, never()).registerLease(any(), any(), anyLong());
+            verify(controlledExecutor).schedule(any(Runnable.class), eq(TimeUnit.MILLISECONDS.toNanos(50L)), eq(TimeUnit.NANOSECONDS));
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    void expiredClaimLeaseExpiresAtCancelsBeforeHandlerExecutionWithoutDbCall() {
+        ScheduledThreadPoolExecutor controlledExecutor = mock(ScheduledThreadPoolExecutor.class);
+        Instant fixedWallNow = Instant.parse("2026-12-24T17:00:00Z");
+
+        JobLeaseRenewalManager manager = new JobLeaseRenewalManager(
+                jobRepository, redisQueueService, properties, transactionManager,
+                controlledExecutor, fakeNanoTime::get, () -> fixedWallNow, false);
+
+        AtomicInteger handlerCalls = new AtomicInteger();
+        JobHandler handler = new JobHandler() {
+            @Override
+            public JobType getSupportedType() { return JobType.DATA_SYNC; }
+
+            @Override
+            public JobExecutionResult execute(JobExecutionContext context) {
+                handlerCalls.incrementAndGet();
+                return JobExecutionResult.success(Map.of("ok", true));
+            }
+        };
+        JobExecutionFinalizer finalizer = mock(JobExecutionFinalizer.class);
+        ClaimedJob expiredClaim = new ClaimedJob(
+                UUID.randomUUID(), UUID.randomUUID(), "w1", JobType.DATA_SYNC,
+                Map.of("source", "a", "destination", "b"), 1, 1L, UUID.randomUUID(),
+                fixedWallNow.minusSeconds(1), 5_000L, null, fakeNanoTime.get());
+        when(finalizer.finalizeFailure(eq(expiredClaim), anyString(), anyBoolean(), eq(false)))
+                .thenReturn(FinalizationResult.of(FinalizationOutcome.FENCED_OUT, expiredClaim));
+
+        try {
+            JobExecutionRunner runner = new JobExecutionRunner(
+                    new JobHandlerRegistry(List.of(handler)),
+                    finalizer,
+                    mock(JobLogService.class),
+                    manager);
+            FinalizationResult res = runner.execute(expiredClaim);
+
+            assertThat(res.outcome()).isEqualTo(FinalizationOutcome.FENCED_OUT);
+            assertThat(handlerCalls.get()).isZero();
+            verify(jobRepository, never()).renewLeaseFenced(any(), any(), any(), anyLong(), any(), anyLong());
+            verify(controlledExecutor, never()).schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
+            verify(finalizer, never()).finalizeSuccess(any(), any());
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    void delayedDispatchPastSafetyWindowCancelsBeforeHandlerExecutionWithoutDbCall() {
+        ScheduledThreadPoolExecutor controlledExecutor = mock(ScheduledThreadPoolExecutor.class);
+        long claimStartedNanos = fakeNanoTime.get();
+        // Advance monotonic clock past safetyWindow (600ms - 50ms = 550ms)
+        fakeNanoTime.addAndGet(TimeUnit.MILLISECONDS.toNanos(550));
+
+        JobLeaseRenewalManager manager = new JobLeaseRenewalManager(
+                jobRepository, redisQueueService, properties, transactionManager,
+                controlledExecutor, fakeNanoTime::get, Instant::now, false);
+
+        AtomicInteger handlerCalls = new AtomicInteger();
+        JobHandler handler = new JobHandler() {
+            @Override
+            public JobType getSupportedType() { return JobType.DATA_SYNC; }
+
+            @Override
+            public JobExecutionResult execute(JobExecutionContext context) {
+                handlerCalls.incrementAndGet();
+                return JobExecutionResult.success(Map.of("ok", true));
+            }
+        };
+        JobExecutionFinalizer finalizer = mock(JobExecutionFinalizer.class);
+        ClaimedJob delayedClaim = new ClaimedJob(
+                UUID.randomUUID(), UUID.randomUUID(), "w1", JobType.DATA_SYNC,
+                Map.of("source", "a", "destination", "b"), 1, 1L, UUID.randomUUID(),
+                Instant.now().plusSeconds(60), 5_000L, null, claimStartedNanos);
+        when(finalizer.finalizeFailure(eq(delayedClaim), anyString(), anyBoolean(), eq(false)))
+                .thenReturn(FinalizationResult.of(FinalizationOutcome.FENCED_OUT, delayedClaim));
+
+        try {
+            JobExecutionRunner runner = new JobExecutionRunner(
+                    new JobHandlerRegistry(List.of(handler)),
+                    finalizer,
+                    mock(JobLogService.class),
+                    manager);
+            FinalizationResult res = runner.execute(delayedClaim);
+
+            assertThat(res.outcome()).isEqualTo(FinalizationOutcome.FENCED_OUT);
+            assertThat(handlerCalls.get()).isZero();
+            verify(jobRepository, never()).renewLeaseFenced(any(), any(), any(), anyLong(), any(), anyLong());
+            verify(controlledExecutor, never()).schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    void delayedDispatchWithinSafetyWindowShortensFirstRenewalAndAnchorsSafetyCutoffToClaimTime() {
+        // renewalInterval = 15,000ms, leaseDuration = 60,000ms -> safetyWindow = 45,000ms
+        RunWeaveProperties longWindowProps = new RunWeaveProperties(
+                properties.jwt(),
+                new RunWeaveProperties.WorkerProperties(2, 250, 10_000, 30, 15_000, 60_000),
+                properties.scheduler(),
+                properties.retry(),
+                properties.rateLimit()
+        );
+        java.util.List<Long> scheduledDelaysMs = new java.util.ArrayList<>();
+        java.util.List<Runnable> scheduledRunnables = new java.util.ArrayList<>();
+        ScheduledThreadPoolExecutor controlledExecutor = mock(ScheduledThreadPoolExecutor.class);
+        when(controlledExecutor.schedule(any(Runnable.class), anyLong(), any(TimeUnit.class)))
+                .thenAnswer(inv -> {
+                    scheduledRunnables.add(inv.getArgument(0));
+                    scheduledDelaysMs.add(inv.<TimeUnit>getArgument(2).toMillis(inv.getArgument(1)));
+                    return mock(ScheduledFuture.class);
+                });
+
         when(jobRepository.renewLeaseFenced(any(), any(), any(), anyLong(), any(), anyLong()))
-                .thenReturn(Optional.empty());
+                .thenAnswer(inv -> {
+                    fakeNanoTime.addAndGet(TimeUnit.MILLISECONDS.toNanos(2_000));
+                    throw new DataAccessResourceFailureException("transient after delayed dispatch");
+                });
+
+        long claimStartedNanos = fakeNanoTime.get();
+        // Worker stalled 35_000ms before entering startRenewal (only 10_000ms remaining in 45_000ms safety window)
+        fakeNanoTime.addAndGet(TimeUnit.MILLISECONDS.toNanos(35_000));
+
+        JobLeaseRenewalManager manager = new JobLeaseRenewalManager(
+                jobRepository, redisQueueService, longWindowProps, transactionManager,
+                controlledExecutor, fakeNanoTime::get, Instant::now, false);
+
+        ClaimedJob delayedClaim = new ClaimedJob(
+                UUID.randomUUID(), UUID.randomUUID(), "w1", JobType.DATA_SYNC,
+                Map.of("source", "a", "destination", "b"), 1, 1L, UUID.randomUUID(),
+                Instant.now().plusSeconds(60), 5_000L, null, claimStartedNanos);
+
+        ExecutionControl control = ExecutionControl.unbounded();
+        try (var ignored = manager.startRenewal(delayedClaim, control)) {
+            assertThat(control.isCancelled()).isFalse();
+            assertThat(scheduledDelaysMs).containsExactly(10_000L);
+
+            // At t = claim + 45_000ms, transient DB failure exceeds safety cutoff anchored to claim time
+            fakeNanoTime.addAndGet(TimeUnit.MILLISECONDS.toNanos(10_000));
+            scheduledRunnables.get(0).run();
+
+            assertThat(control.isCancelled()).isTrue();
+            assertThat(control.cancellationReason()).contains(CancellationReason.LEASE_LOST);
+            assertThat(scheduledRunnables).hasSize(1);
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    void confirmedLeaseLossCancelsExecutionControlWithLeaseLost() throws Exception {
+        CountDownLatch renewCalled = new CountDownLatch(1);
+        when(jobRepository.renewLeaseFenced(any(), any(), any(), anyLong(), any(), anyLong()))
+                .thenAnswer(inv -> {
+                    renewCalled.countDown();
+                    return Optional.empty();
+                });
 
         JobLeaseRenewalManager manager = new JobLeaseRenewalManager(
                 jobRepository, redisQueueService, properties, transactionManager,
@@ -94,6 +268,11 @@ class JobLeaseRenewalManagerUnitTest {
 
         ExecutionControl control = ExecutionControl.unbounded();
         try (var handle = manager.startRenewal(sampleClaim("w1"), control)) {
+            assertThat(renewCalled.await(3, TimeUnit.SECONDS)).isTrue();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (!control.isCancelled() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
             assertThat(control.isCancelled()).isTrue();
             assertThat(control.cancellationReason()).contains(CancellationReason.LEASE_LOST);
         }
@@ -236,20 +415,7 @@ class JobLeaseRenewalManagerUnitTest {
     }
 
     @Test
-    void initialRenewalEmptyOrTransientDbFailureFailsClosedAndPreventsHandlerExecution() {
-        AtomicInteger handlerInvocations = new AtomicInteger();
-        JobHandler handler = new JobHandler() {
-            @Override
-            public JobType getSupportedType() {
-                return JobType.DATA_SYNC;
-            }
-
-            @Override
-            public JobExecutionResult execute(JobExecutionContext context) {
-                handlerInvocations.incrementAndGet();
-                return JobExecutionResult.success(Map.of("ok", true));
-            }
-        };
+    void scheduledRenewalEmptyOrTransientDbFailurePastCutoffCancelsRunningHandler() throws Exception {
         JobExecutionFinalizer finalizer = mock(JobExecutionFinalizer.class);
         JobLogService jobLogService = mock(JobLogService.class);
 
@@ -257,41 +423,69 @@ class JobLeaseRenewalManagerUnitTest {
                 jobRepository, redisQueueService, properties, transactionManager,
                 scheduler, fakeNanoTime::get, false);
         try {
+            // 1. Scheduled renewal returning empty cancels running handler with LEASE_LOST
+            CountDownLatch emptyHandlerEntered = new CountDownLatch(1);
+            CountDownLatch emptyRenewDone = new CountDownLatch(1);
+            JobHandler blockingHandler = new JobHandler() {
+                @Override
+                public JobType getSupportedType() {
+                    return JobType.DATA_SYNC;
+                }
+
+                @Override
+                public JobExecutionResult execute(JobExecutionContext context) throws InterruptedException {
+                    emptyHandlerEntered.countDown();
+                    Thread.sleep(5_000L);
+                    return JobExecutionResult.success(Map.of("ok", true));
+                }
+            };
             JobExecutionRunner runner = new JobExecutionRunner(
-                    new JobHandlerRegistry(List.of(handler)),
+                    new JobHandlerRegistry(List.of(blockingHandler)),
                     finalizer,
                     jobLogService,
                     manager);
 
-            // 1. Empty initial renewal -> handler never invoked
             when(jobRepository.renewLeaseFenced(any(), any(), any(), anyLong(), any(), anyLong()))
-                    .thenReturn(Optional.empty());
+                    .thenAnswer(inv -> {
+                        emptyRenewDone.countDown();
+                        return Optional.empty();
+                    });
             ClaimedJob emptyClaim = sampleClaim("w1");
             when(finalizer.finalizeFailure(eq(emptyClaim), anyString(), anyBoolean(), eq(false)))
                     .thenReturn(FinalizationResult.of(FinalizationOutcome.FENCED_OUT, emptyClaim));
-            runner.execute(emptyClaim);
 
-            // 2. Initial DataAccessException -> handler never invoked, no periodic task scheduled
-            doThrow(new DataAccessResourceFailureException("DB transient"))
-                    .when(jobRepository).renewLeaseFenced(any(), any(), any(), anyLong(), any(), anyLong());
-            ClaimedJob dataAccessClaim = sampleClaim("w1");
-            when(finalizer.finalizeFailure(eq(dataAccessClaim), anyString(), anyBoolean(), eq(false)))
-                    .thenReturn(FinalizationResult.of(FinalizationOutcome.FAILED_RETRY_SCHEDULED, dataAccessClaim));
-            runner.execute(dataAccessClaim);
-
-            // 3. Initial TransactionException -> handler never invoked, no periodic task scheduled
-            doThrow(new CannotCreateTransactionException("Cannot open tx"))
-                    .when(jobRepository).renewLeaseFenced(any(), any(), any(), anyLong(), any(), anyLong());
-            ClaimedJob txClaim = sampleClaim("w1");
-            when(finalizer.finalizeFailure(eq(txClaim), anyString(), anyBoolean(), eq(false)))
-                    .thenReturn(FinalizationResult.of(FinalizationOutcome.FAILED_RETRY_SCHEDULED, txClaim));
-            runner.execute(txClaim);
-
-            assertThat(handlerInvocations.get()).isZero();
+            FinalizationResult emptyRes = runner.execute(emptyClaim);
+            assertThat(emptyHandlerEntered.await(1, TimeUnit.SECONDS)).isTrue();
+            assertThat(emptyRenewDone.await(1, TimeUnit.SECONDS)).isTrue();
+            assertThat(emptyRes.outcome()).isEqualTo(FinalizationOutcome.FENCED_OUT);
             assertThat(scheduler.getQueue()).isEmpty();
             verify(finalizer, never()).finalizeSuccess(any(), any());
             verify(finalizer).finalizeFailure(eq(emptyClaim), anyString(), anyBoolean(), eq(false));
+
+            // 2. Scheduled transient DataAccessException past safety cutoff cancels running handler
+            doAnswer(inv -> {
+                fakeNanoTime.addAndGet(TimeUnit.MILLISECONDS.toNanos(600));
+                throw new DataAccessResourceFailureException("DB transient");
+            }).when(jobRepository).renewLeaseFenced(any(), any(), any(), anyLong(), any(), anyLong());
+            ClaimedJob dataAccessClaim = sampleClaim("w1");
+            when(finalizer.finalizeFailure(eq(dataAccessClaim), anyString(), anyBoolean(), eq(false)))
+                    .thenReturn(FinalizationResult.of(FinalizationOutcome.FAILED_RETRY_SCHEDULED, dataAccessClaim));
+            FinalizationResult daRes = runner.execute(dataAccessClaim);
+            assertThat(daRes.outcome()).isEqualTo(FinalizationOutcome.FAILED_RETRY_SCHEDULED);
+            assertThat(scheduler.getQueue()).isEmpty();
             verify(finalizer).finalizeFailure(eq(dataAccessClaim), anyString(), anyBoolean(), eq(false));
+
+            // 3. Scheduled TransactionException past safety cutoff cancels running handler
+            doAnswer(inv -> {
+                fakeNanoTime.addAndGet(TimeUnit.MILLISECONDS.toNanos(600));
+                throw new CannotCreateTransactionException("Cannot open tx");
+            }).when(jobRepository).renewLeaseFenced(any(), any(), any(), anyLong(), any(), anyLong());
+            ClaimedJob txClaim = sampleClaim("w1");
+            when(finalizer.finalizeFailure(eq(txClaim), anyString(), anyBoolean(), eq(false)))
+                    .thenReturn(FinalizationResult.of(FinalizationOutcome.FAILED_RETRY_SCHEDULED, txClaim));
+            FinalizationResult txRes = runner.execute(txClaim);
+            assertThat(txRes.outcome()).isEqualTo(FinalizationOutcome.FAILED_RETRY_SCHEDULED);
+            assertThat(scheduler.getQueue()).isEmpty();
             verify(finalizer).finalizeFailure(eq(txClaim), anyString(), anyBoolean(), eq(false));
         } finally {
             manager.close();
@@ -327,23 +521,11 @@ class JobLeaseRenewalManagerUnitTest {
     }
 
     @Test
-    void fatalErrorPropagatesFromImmediateAndScheduledRenewalWhileCancellingAndReleasingSlot() throws Exception {
-        // 1. Immediate Error propagates, cancels ExecutionControl, and releases reserved concurrency slot
-        when(jobRepository.renewLeaseFenced(any(), any(), any(), anyLong(), any(), anyLong()))
-                .thenThrow(new AssertionError("fatal immediate error"));
-
+    void fatalErrorDuringScheduledRenewalCancelsReleasesSlotAndStopsScheduling() throws Exception {
         JobLeaseRenewalManager manager = new JobLeaseRenewalManager(
                 jobRepository, redisQueueService, properties, transactionManager,
                 scheduler, fakeNanoTime::get, false);
         try {
-            ExecutionControl immediateControl = ExecutionControl.unbounded();
-            assertThatThrownBy(() -> manager.startRenewal(sampleClaim("w1"), immediateControl))
-                    .isInstanceOf(AssertionError.class)
-                    .hasMessage("fatal immediate error");
-            assertThat(immediateControl.isCancelled()).isTrue();
-            assertThat(immediateControl.cancellationReason()).contains(CancellationReason.LEASE_LOST);
-
-            // Prove slot was released by claiming up to maxConcurrency (2) afterward
             AtomicInteger scheduledCalls = new AtomicInteger();
             CountDownLatch scheduledErrorThrown = new CountDownLatch(1);
             doAnswer(inv -> {
@@ -369,9 +551,19 @@ class JobLeaseRenewalManagerUnitTest {
                 }
                 assertThat(c1.isCancelled() || c2.isCancelled()).isTrue();
             }
-            int callsAfterCancel = scheduledCalls.get();
+            // Prove concurrency slots were released by starting two new handles afterward
+            org.mockito.Mockito.doReturn(Optional.of(Instant.now().plusSeconds(10)))
+                    .when(jobRepository).renewLeaseFenced(any(), any(), any(), anyLong(), any(), anyLong());
+            ExecutionControl c3 = ExecutionControl.unbounded();
+            ExecutionControl c4 = ExecutionControl.unbounded();
+            try (var h3 = manager.startRenewal(sampleClaim("w3"), c3);
+                 var h4 = manager.startRenewal(sampleClaim("w4"), c4)) {
+                assertThat(c3.isCancelled()).isFalse();
+                assertThat(c4.isCancelled()).isFalse();
+            }
+            int callsAfterClose = scheduledCalls.get();
             Thread.sleep(150);
-            assertThat(scheduledCalls.get()).isEqualTo(callsAfterCancel);
+            assertThat(scheduledCalls.get()).isEqualTo(callsAfterClose);
         } finally {
             manager.close();
         }
@@ -417,8 +609,7 @@ class JobLeaseRenewalManagerUnitTest {
     }
 
     @Test
-    void excessivelyDelayedSuccessfulInitialRenewalIsRejectedAndHandlerNeverInvoked() {
-        AtomicInteger handlerInvocations = new AtomicInteger();
+    void excessivelyDelayedFirstScheduledRenewalCancelsRunningHandlerAndStopsScheduling() throws Exception {
         JobHandler handler = new JobHandler() {
             @Override
             public JobType getSupportedType() {
@@ -426,17 +617,19 @@ class JobLeaseRenewalManagerUnitTest {
             }
 
             @Override
-            public JobExecutionResult execute(JobExecutionContext context) {
-                handlerInvocations.incrementAndGet();
+            public JobExecutionResult execute(JobExecutionContext context) throws InterruptedException {
+                Thread.sleep(5_000L);
                 return JobExecutionResult.success(Map.of("ok", true));
             }
         };
         JobExecutionFinalizer finalizer = mock(JobExecutionFinalizer.class);
         JobLogService jobLogService = mock(JobLogService.class);
 
-        // Initial DB call succeeds, but takes 600ms >= 550ms safety window
+        // First scheduled DB renewal succeeds, but takes 600ms >= 550ms safety window
+        CountDownLatch slowRenewTriggered = new CountDownLatch(1);
         doAnswer(inv -> {
             fakeNanoTime.addAndGet(TimeUnit.MILLISECONDS.toNanos(600));
+            slowRenewTriggered.countDown();
             return Optional.of(Instant.now().plusSeconds(10));
         }).when(jobRepository).renewLeaseFenced(any(), any(), any(), anyLong(), any(), anyLong());
 
@@ -453,9 +646,10 @@ class JobLeaseRenewalManagerUnitTest {
             when(finalizer.finalizeFailure(eq(claim), anyString(), anyBoolean(), eq(false)))
                     .thenReturn(FinalizationResult.of(FinalizationOutcome.FAILED_RETRY_SCHEDULED, claim));
 
-            runner.execute(claim);
+            FinalizationResult res = runner.execute(claim);
 
-            assertThat(handlerInvocations.get()).isZero();
+            assertThat(slowRenewTriggered.await(1, TimeUnit.SECONDS)).isTrue();
+            assertThat(res.outcome()).isEqualTo(FinalizationOutcome.FAILED_RETRY_SCHEDULED);
             assertThat(scheduler.getQueue()).isEmpty();
             verify(finalizer, never()).finalizeSuccess(any(), any());
             verify(finalizer).finalizeFailure(eq(claim), anyString(), anyBoolean(), eq(false));
@@ -631,12 +825,8 @@ class JobLeaseRenewalManagerUnitTest {
                 .thenAnswer(inv -> {
                     int c = calls.incrementAndGet();
                     if (c == 1) {
-                        // Initial renewal at t = 1_000ms completes immediately
-                        return Optional.of(Instant.now().plusSeconds(60));
-                    }
-                    if (c == 2) {
                         // Tick 1 at t = 16_000ms experiences a 25,000ms DB stall -> fails at t = 41_000ms
-                        // Elapsed since lastConfirmed (1_000ms) = 40,000ms; remaining safety = 5,000ms (< 15,000ms interval!)
+                        // Elapsed since lastConfirmed (1_000ms at startRenewal) = 40,000ms; remaining safety = 5,000ms
                         fakeNanoTime.addAndGet(TimeUnit.MILLISECONDS.toNanos(25_000));
                         throw new DataAccessResourceFailureException("slow transient DB outage");
                     }
@@ -693,12 +883,8 @@ class JobLeaseRenewalManagerUnitTest {
                     return mock(ScheduledFuture.class);
                 });
 
-        AtomicInteger calls = new AtomicInteger();
         when(jobRepository.renewLeaseFenced(any(), any(), any(), anyLong(), any(), anyLong()))
                 .thenAnswer(inv -> {
-                    if (calls.incrementAndGet() == 1) {
-                        return Optional.of(Instant.now().plusSeconds(60));
-                    }
                     // Stall crosses exact 45,000ms safety boundary
                     fakeNanoTime.addAndGet(TimeUnit.MILLISECONDS.toNanos(30_000));
                     throw new DataAccessResourceFailureException("stalled past cutoff");

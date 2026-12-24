@@ -12,6 +12,9 @@ import com.runweave.job.Job;
 import com.runweave.job.JobExecution;
 import com.runweave.job.JobExecutionRepository;
 import com.runweave.job.JobRepository;
+import jakarta.persistence.EntityManagerFactory;
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -71,6 +74,7 @@ class JobClaimIntegrationTest {
     @Autowired private UserRepository userRepository;
     @Autowired private RunWeaveProperties properties;
     @Autowired private PlatformTransactionManager transactionManager;
+    @Autowired private EntityManagerFactory entityManagerFactory;
     @Autowired private JdbcTemplate jdbcTemplate;
 
     private User testUser;
@@ -408,6 +412,43 @@ class JobClaimIntegrationTest {
 
         Job updated = jobRepository.findById(job.getId()).orElseThrow();
         assertThat(updated.getLeaseEpoch()).isEqualTo(3L);
+    }
+
+    @Test
+    void newJobExecutionPersistsWithDirectInsertWithoutMergeSelectAndReservesReplayAttemptOrder() {
+        Worker worker = createWorker("claim-persistable-w", WorkerStatus.ACTIVE, 4, 0);
+        Job job = createQueuedJob("persistable-job", JobPriority.NORMAL, 0L);
+
+        JobExecution detachedDraft = new JobExecution();
+        assertThat(detachedDraft.isNew()).isTrue();
+
+        SessionFactory sessionFactory = entityManagerFactory.unwrap(SessionFactory.class);
+        Statistics stats = sessionFactory.getStatistics();
+        boolean previouslyEnabled = stats.isStatisticsEnabled();
+        stats.setStatisticsEnabled(true);
+        stats.clear();
+        ClaimedJob claim1;
+        try {
+            claim1 = jobClaimService.tryClaimNext(worker.getId()).orElseThrow();
+            assertThat(stats.getEntityStatistics(JobExecution.class.getName()).getInsertCount()).isEqualTo(1L);
+            assertThat(stats.getEntityStatistics(JobExecution.class.getName()).getLoadCount()).isZero();
+        } finally {
+            stats.setStatisticsEnabled(previouslyEnabled);
+        }
+
+        JobExecution loaded = jobExecutionRepository.findById(claim1.executionId()).orElseThrow();
+        assertThat(loaded.isNew()).isFalse();
+
+        // Simulate DLQ replay where jobs.retry_count is reset to 0 while prior executions exist
+        jdbcTemplate.update(
+                "UPDATE job_executions SET status = 'FAILED', finished_at = clock_timestamp() WHERE id = ?",
+                claim1.executionId());
+        jdbcTemplate.update(
+                "UPDATE jobs SET status = 'QUEUED', retry_count = 0, active_execution_id = NULL, lease_owner = NULL, lease_token = NULL, lease_expires_at = NULL WHERE id = ?",
+                job.getId());
+
+        ClaimedJob replayedClaim = jobClaimService.tryClaimNext(worker.getId()).orElseThrow();
+        assertThat(replayedClaim.attemptNumber()).isEqualTo(2);
     }
 
     private Worker createWorker(String id, WorkerStatus status, int maxConcurrency, int activeJobs) {

@@ -754,7 +754,7 @@ class ArtifactIntegrationTest {
         assertThat(cancelledResult.outcome()).isEqualTo(FinalizationOutcome.FAILED_RETRY_SCHEDULED);
         assertThat(artifactRepository.findByExecutionId(cancelledClaim.executionId())).isEmpty();
 
-        // 3a. Stale epoch rejected before handler starts -> FENCED_OUT and zero artifacts staged
+        // 3a. Stale epoch is fenced out at finalization and never promotes or exposes any READY artifact
         Job preStaleJob = createQueuedJob(ownerUser.getId(), Map.of("reportType", "PreStale", "format", "CSV"));
         ClaimedJob preStaleClaim = jobClaimService.tryClaimNext(worker.getId()).orElseThrow();
         ClaimedJob staleClaim = new ClaimedJob(
@@ -764,7 +764,18 @@ class ArtifactIntegrationTest {
                 preStaleClaim.leaseExpiresAt(), preStaleClaim.timeoutMs());
         FinalizationResult preStaleResult = jobExecutionRunner.execute(staleClaim);
         assertThat(preStaleResult.outcome()).isEqualTo(FinalizationOutcome.FENCED_OUT);
-        assertThat(artifactRepository.findByExecutionId(preStaleClaim.executionId())).isEmpty();
+        assertThat(jobRepository.findById(preStaleClaim.jobId()).orElseThrow().getStatus()).isEqualTo(JobStatus.RUNNING);
+        var preStaleArtifact = artifactRepository.findByExecutionId(preStaleClaim.executionId());
+        if (preStaleArtifact.isPresent()) {
+            assertThat(preStaleArtifact.get().getStatus()).isEqualTo(ArtifactStatus.STAGED);
+            mockMvc.perform(get("/api/v1/artifacts/{id}/download", preStaleArtifact.get().getId())
+                            .header(HttpHeaders.AUTHORIZATION, ownerAuth))
+                    .andExpect(status().isNotFound());
+        }
+        mockMvc.perform(get("/api/v1/jobs/{jobId}/artifacts", preStaleJob.getId())
+                        .header(HttpHeaders.AUTHORIZATION, ownerAuth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
         jdbcTemplate.update("UPDATE workers SET active_jobs = 0 WHERE id = ?", worker.getId());
 
         // 3b. Fenced-out after handler stages artifact: artifact remains STAGED (404), retry uses new executionId

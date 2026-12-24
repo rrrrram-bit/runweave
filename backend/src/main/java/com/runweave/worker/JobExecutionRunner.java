@@ -86,29 +86,32 @@ public class JobExecutionRunner {
                 ? ExecutionControl.childWithTimeout(parentControl, Duration.ofMillis(claimedJob.timeoutMs()))
                 : ExecutionControl.withTimeout(Duration.ofMillis(claimedJob.timeoutMs()));
 
-        HandlerOutcome outcome;
-        try (executionControl;
-             JobLeaseRenewalManager.LeaseRenewalHandle renewalHandle =
-                     leaseRenewalManager.startRenewal(claimedJob, executionControl)) {
-            jobLogService.infoBestEffort(
-                    claimedJob.executionId(),
-                    "Starting execution attempt " + claimedJob.attemptNumber() + " for job " + claimedJob.jobId(),
-                    Map.of(
-                            "jobId", claimedJob.jobId().toString(),
-                            "jobType", claimedJob.jobType().name(),
-                            "attemptNumber", claimedJob.attemptNumber(),
-                            "timeoutMs", claimedJob.timeoutMs()
-                    )
-            );
-
-            outcome = executeHandlerOnly(claimedJob, executionControl);
-        }
-
-        // Finalization runs outside the handler try/catch so finalizer DB exceptions propagate unchanged.
-        boolean residualInterrupt = Thread.interrupted();
-        boolean preserveExternalInterrupt = outcome.externalInterrupt()
-                || (residualInterrupt && !executionControl.isCancelled());
+        JobLogService.ExecutionLogBatchScope logBatchScope =
+                jobLogService.openExecutionLogBatch(claimedJob.executionId());
+        boolean preserveExternalInterrupt = false;
         try {
+            HandlerOutcome outcome;
+            try (executionControl;
+                 JobLeaseRenewalManager.LeaseRenewalHandle renewalHandle =
+                         leaseRenewalManager.startRenewal(claimedJob, executionControl)) {
+                jobLogService.infoBestEffort(
+                        claimedJob.executionId(),
+                        "Starting execution attempt " + claimedJob.attemptNumber() + " for job " + claimedJob.jobId(),
+                        Map.of(
+                                "jobId", claimedJob.jobId().toString(),
+                                "jobType", claimedJob.jobType().name(),
+                                "attemptNumber", claimedJob.attemptNumber(),
+                                "timeoutMs", claimedJob.timeoutMs()
+                        )
+                );
+
+                outcome = executeHandlerOnly(claimedJob, executionControl);
+            }
+
+            // Finalization runs outside the handler try/catch so finalizer DB exceptions propagate unchanged.
+            boolean residualInterrupt = Thread.interrupted();
+            preserveExternalInterrupt = outcome.externalInterrupt()
+                    || (residualInterrupt && !executionControl.isCancelled());
             FinalizationResult finalized = outcome.success()
                     ? finalizer.finalizeSuccess(claimedJob, outcome.resultSummary())
                     : finalizer.finalizeFailure(claimedJob, outcome.errorMessage(), outcome.retryable(), outcome.timedOut());
@@ -118,9 +121,22 @@ public class JobExecutionRunner {
             logTerminalOutcome(claimedJob, finalized);
             return finalized;
         } finally {
+            closeLogBatchQuietly(claimedJob, logBatchScope);
             if (preserveExternalInterrupt) {
                 Thread.currentThread().interrupt();
             }
+        }
+    }
+
+    private static void closeLogBatchQuietly(ClaimedJob claimedJob, JobLogService.ExecutionLogBatchScope scope) {
+        if (scope == null) {
+            return;
+        }
+        try {
+            scope.close();
+        } catch (RuntimeException ex) {
+            log.warn("Best-effort execution log batch flush failed for execution {}: {}",
+                    claimedJob.executionId(), ex.getClass().getSimpleName());
         }
     }
 

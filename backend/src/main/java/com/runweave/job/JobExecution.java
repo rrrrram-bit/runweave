@@ -4,6 +4,7 @@ import com.runweave.common.domain.ExecutionStatus;
 import jakarta.persistence.*;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
+import org.springframework.data.domain.Persistable;
 
 import java.time.Instant;
 import java.util.Map;
@@ -11,7 +12,7 @@ import java.util.UUID;
 
 @Entity
 @Table(name = "job_executions")
-public class JobExecution {
+public class JobExecution implements Persistable<UUID> {
 
     @Id
     private UUID id;
@@ -53,6 +54,20 @@ public class JobExecution {
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
+
+    @Transient
+    private boolean isNew = true;
+
+    @Override
+    public boolean isNew() {
+        return isNew;
+    }
+
+    @PostPersist
+    @PostLoad
+    void markNotNew() {
+        this.isNew = false;
+    }
 
     public UUID getId() { return id; }
     public void setId(UUID id) { this.id = id; }
