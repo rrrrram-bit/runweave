@@ -3,9 +3,9 @@ package com.runweave.scheduler;
 import com.runweave.common.config.RunWeaveProperties;
 import com.runweave.common.domain.JobPriority;
 import com.runweave.common.security.LogRedactor;
-import com.runweave.job.RedisQueueService;
 import com.runweave.outbox.OutboxEvent;
 import com.runweave.outbox.OutboxEventRepository;
+import com.runweave.outbox.WorkerWakeupPublisher;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -30,41 +30,43 @@ public class OutboxDispatcher {
     private static final long BASE_RETRY_BACKOFF_MS = 1_000L;
 
     private final OutboxEventRepository outboxEventRepository;
-    private final RedisQueueService redisQueueService;
+    private final WorkerWakeupPublisher workerWakeupPublisher;
     private final RunWeaveProperties properties;
     private final String dispatcherId;
     private final Counter dispatchFailureCounter;
 
     @Autowired
     public OutboxDispatcher(OutboxEventRepository outboxEventRepository,
-                            RedisQueueService redisQueueService,
+                            WorkerWakeupPublisher workerWakeupPublisher,
                             RunWeaveProperties properties,
                             MeterRegistry meterRegistry) {
-        this(outboxEventRepository, redisQueueService, properties, generateDispatcherId(), meterRegistry);
+        this(outboxEventRepository, workerWakeupPublisher, properties, generateDispatcherId(), meterRegistry);
     }
 
     public OutboxDispatcher(OutboxEventRepository outboxEventRepository,
-                            RedisQueueService redisQueueService,
+                            WorkerWakeupPublisher workerWakeupPublisher,
                             RunWeaveProperties properties) {
-        this(outboxEventRepository, redisQueueService, properties, generateDispatcherId(), new SimpleMeterRegistry());
+        this(outboxEventRepository, workerWakeupPublisher, properties, generateDispatcherId(), new SimpleMeterRegistry());
     }
 
     OutboxDispatcher(OutboxEventRepository outboxEventRepository,
-                     RedisQueueService redisQueueService,
+                     WorkerWakeupPublisher workerWakeupPublisher,
                      RunWeaveProperties properties,
                      String dispatcherId) {
-        this(outboxEventRepository, redisQueueService, properties, dispatcherId, new SimpleMeterRegistry());
+        this(outboxEventRepository, workerWakeupPublisher, properties, dispatcherId, new SimpleMeterRegistry());
     }
 
     OutboxDispatcher(OutboxEventRepository outboxEventRepository,
-                     RedisQueueService redisQueueService,
+                     WorkerWakeupPublisher workerWakeupPublisher,
                      RunWeaveProperties properties,
                      String dispatcherId,
                      MeterRegistry meterRegistry) {
-        this.outboxEventRepository = outboxEventRepository;
-        this.redisQueueService = redisQueueService;
-        this.properties = properties;
-        this.dispatcherId = dispatcherId;
+        this.outboxEventRepository = Objects.requireNonNull(
+                outboxEventRepository, "outboxEventRepository must not be null");
+        this.workerWakeupPublisher = Objects.requireNonNull(
+                workerWakeupPublisher, "workerWakeupPublisher must not be null");
+        this.properties = Objects.requireNonNull(properties, "properties must not be null");
+        this.dispatcherId = Objects.requireNonNull(dispatcherId, "dispatcherId must not be null");
         Objects.requireNonNull(meterRegistry, "meterRegistry must not be null");
         this.dispatchFailureCounter = Counter.builder("runweave.outbox.dispatch.failures")
                 .description("Number of failed outbox event dispatch attempts recorded by the dispatcher")
@@ -77,8 +79,8 @@ public class OutboxDispatcher {
 
     /**
      * Two-phase outbox dispatch:
-     * TX1 (claimBatch) commits before Redis I/O, each event claim is renewed before publish,
-     * and TX2 (markPublished / markFailedAttempt) finalizes.
+     * TX1 (claimBatch) commits before Redis wake-up I/O, each event claim is renewed before dispatch,
+     * and TX2 (markPublished / markFailedAttempt) finalizes. Backup wake-up signals are coalesced per batch.
      */
     @Scheduled(fixedDelayString = "${runweave.scheduler.outbox-poll-interval-ms:250}",
                initialDelayString = "${runweave.scheduler.initial-delay-ms:0}")
@@ -90,8 +92,10 @@ public class OutboxDispatcher {
             return;
         }
 
+        boolean readyWakeupAttemptedInBatch = false;
         for (OutboxEvent event : claimed) {
-            processClaimedEvent(event);
+            readyWakeupAttemptedInBatch = processClaimedEventInternal(event, !readyWakeupAttemptedInBatch)
+                    || readyWakeupAttemptedInBatch;
         }
     }
 
@@ -105,17 +109,21 @@ public class OutboxDispatcher {
     }
 
     void processClaimedEvent(OutboxEvent event) {
+        processClaimedEventInternal(event, true);
+    }
+
+    private boolean processClaimedEventInternal(OutboxEvent event, boolean emitReadyWakeup) {
         int lockSeconds = properties.scheduler().effectiveOutboxClaimLockSeconds();
         int renewed = outboxEventRepository.renewClaim(
                 event.getId(), dispatcherId, event.getClaimToken(), lockSeconds);
         if (renewed == 0) {
             log.warn("Outbox event {} claim renewal failed (expired or reassigned); skipping publish (dispatcher={})",
                     event.getId(), dispatcherId);
-            return;
+            return false;
         }
 
         try {
-            publishToRedis(event);
+            boolean attemptedWakeup = dispatchOutboxEvent(event, emitReadyWakeup);
             int updated = outboxEventRepository.markPublished(event.getId(), dispatcherId, event.getClaimToken());
             if (updated == 0) {
                 log.warn("Outbox event {} finalization skipped; claim token expired or reassigned (dispatcher={})",
@@ -124,6 +132,7 @@ public class OutboxDispatcher {
                 log.debug("Published outbox event {} (type={}, aggregateId={})",
                         event.getId(), event.getEventType(), event.getAggregateId());
             }
+            return attemptedWakeup;
         } catch (Exception ex) {
             long backoffMs = computeBackoffMs(event.getRetryCount());
             String errorSummary = sanitizeError(ex);
@@ -143,10 +152,11 @@ public class OutboxDispatcher {
                             event.getId(), event.getRetryCount() + 1, event.getMaxRetries(), backoffMs, errorSummary);
                 }
             }
+            return false;
         }
     }
 
-    private void publishToRedis(OutboxEvent event) {
+    private boolean dispatchOutboxEvent(OutboxEvent event, boolean emitReadyWakeup) {
         Map<String, Object> payload = event.getPayload();
         if (payload == null) {
             throw new IllegalArgumentException("Outbox event payload must not be null");
@@ -157,16 +167,22 @@ public class OutboxDispatcher {
             throw new IllegalArgumentException("Outbox eventType must not be blank");
         }
 
-        UUID jobId = parseUuid(payload.get("jobId"), "jobId");
+        parseUuid(payload.get("jobId"), "jobId");
 
         switch (eventType) {
             case "JOB_ENQUEUE_READY", "JOB_REPLAY_ENQUEUE" -> {
-                JobPriority priority = parsePriority(payload.get("priority"));
-                redisQueueService.atomicEnqueueReady(jobId, priority);
+                parsePriority(payload.get("priority"));
+                if (emitReadyWakeup) {
+                    workerWakeupPublisher.publishWakeupQuietly(
+                            WorkerWakeupPublisher.SOURCE_OUTBOX_DISPATCHER);
+                    return true;
+                }
+                return false;
             }
             case "JOB_ENQUEUE_DELAYED" -> {
-                long nextRunAtEpochMs = parseEpochMs(payload.get("nextRunAtEpochMs"));
-                redisQueueService.addDelayed(jobId, nextRunAtEpochMs);
+                parseEpochMs(payload.get("nextRunAtEpochMs"));
+                // Delayed jobs are promoted directly from PostgreSQL; no Redis delayed ZSET write needed.
+                return false;
             }
             default -> throw new IllegalArgumentException("Unsupported outbox event type: " + eventType);
         }

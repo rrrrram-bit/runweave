@@ -7,33 +7,30 @@
 | **Java 21 + Spring Boot 3** | Backend Runtime | Virtual Threads (`Project Loom`) enable high-concurrency I/O-bound job execution (webhooks, API syncs) with simple blocking code and minimal memory overhead. |
 | **Modular Monolith** | Architecture Style | Avoids premature microservices network/operational overhead while keeping `auth`, `job`, `scheduler`, `worker`, `dlq`, and `monitoring` decoupled. Role-based profiles (`api`, `scheduler`, `worker`) enable independent horizontal scaling. |
 | **PostgreSQL 16** | Authoritative Store | Strong ACID guarantees, `FOR UPDATE SKIP LOCKED` job claiming, Transactional Outbox support, `DEFERRABLE` FKs, partial unique indexes, expression indexes, and `CHECK` constraints. |
-| **Redis 7** | Auxiliary Queues & Ephemeral State | Low-latency ready/delayed queues, `queued_set` deduplication, lease scan `ZSET`, TTL-based worker heartbeats, and fixed-window rate-limit counters. |
+| **Redis 7** | Best-Effort Wake-up & Ephemeral State | Pub/Sub worker wake-up channel (`runweave:wakeup:workers`), lease-scan `ZSET`, TTL-based worker heartbeats, and fixed-window rate-limit counters. |
 | **React + TypeScript** | Monitoring UI | Type-safe SPA for job/schedule management, cursor-based log tailing, and admin DLQ/outbox recovery. |
 | **Docker & GitHub Actions** | Packaging & CI/CD | Reproducible containers and Testcontainers-backed CI verification. |
 
 ---
 
-## 2. PostgreSQL & Redis Consistency (Two-Phase Outbox)
+## 2. Wake-up Notifications & Outbox Consistency
 
-1. **Atomic Write**: Every state change requiring Redis queueing writes both the domain update and an `outbox_events` row (`PENDING`) in the same PostgreSQL transaction.
-2. **Non-Blocking Dispatch (`claim_token` Fencing)**: `OutboxDispatcher` claims a batch (`SELECT ... FOR UPDATE SKIP LOCKED` -> `status = 'PROCESSING'`, fresh `claim_token = UUID`, `locked_by`, `locked_until`), **commits the claim transaction**, publishes to Redis **outside any database transaction**, and then marks `PUBLISHED` (clearing `claim_token`) in a short final transaction requiring `AND claim_token = :claimToken`. PostgreSQL row locks are never held during Redis network I/O, and stale dispatchers cannot finalize a newer claim.
-3. **Recovery**: Expired `PROCESSING` claims (`locked_until <= clock_timestamp()`) are reset to `PENDING` (clearing `claim_token`) by a periodic sweeper. Permanently `FAILED` events trigger alerting metrics and can be recovered by an `ADMIN` via `/api/v1/admin/outbox/{eventId}/retry`.
+1. **Coalesced Post-Commit Wake-ups**: `OutboxPublisher.enqueueReady(...)` inserts an `outbox_events` row (`PENDING`) inside the caller's PostgreSQL transaction and schedules a best-effort Redis `PUBLISH` (`runweave:wakeup:workers`) via `TransactionSynchronization.afterCommit()`. Multiple enqueues in one transaction emit at most one signal, rolled-back transactions emit zero signals, and Redis errors never roll back committed PostgreSQL work.
+2. **Non-Blocking Backup Dispatch (`claim_token` Fencing)**: `OutboxDispatcher` claims `PENDING` rows (`SELECT ... FOR UPDATE SKIP LOCKED` -> `status = 'PROCESSING'`, `claim_token = UUID`, `locked_by`, `locked_until`), commits `TX1`, validates the event and emits at most one coalesced best-effort backup wake-up per ready batch outside any DB transaction, and marks `PUBLISHED` in `TX2` requiring `AND claim_token = :claimToken`. Because Redis Pub/Sub is strictly best-effort, a Redis outage does not fail healthy outbox events.
+3. **Recovery**: Expired `PROCESSING` claims (`locked_until <= clock_timestamp()`) are reset to `PENDING` by a periodic sweeper. Events failing validation/internal errors increment `retry_count` and alert via `runweave.outbox.dispatch.failures` / `FAILED` status (`POST /api/v1/admin/outbox/{eventId}/retry`).
 
 ---
 
 ## 3. Redis Architecture
 
-| Key Pattern | Redis Type | Purpose |
+| Key / Channel Pattern | Redis Type | Purpose |
 | :--- | :--- | :--- |
-| `runweave:queue:ready:{priority}` | `LIST` | FIFO ready queues (`CRITICAL`, `HIGH`, `NORMAL`, `LOW`) containing `jobId` strings. |
-| `runweave:queue:queued_set` | `SET` | Authoritative deduplication set of `jobId`s currently present in any `ready` list. |
-| `runweave:queue:delayed` | `ZSET` | Trigger index of delayed/retry `jobId`s scored by `next_run_at` epoch ms. |
+| `runweave:wakeup:workers` | `Pub/Sub` | Best-effort notification channel waking idle `WorkerPoller` instances (`AFTER_COMMIT` + `OUTBOX_DISPATCHER` backup). |
 | `runweave:leases` | `ZSET` | Fast-scan index of `jobId:executionId` entries scored by `lease_expires_at` epoch ms (updated via `ZADD` on claim and renewal; PostgreSQL remains authoritative with a fallback scan). |
 | `runweave:worker:heartbeat:{workerId}` | `STRING` | JSON worker status with `TTL = 30s`, refreshed every `10s`. |
 | `runweave:ratelimit:{bucket}:{identifier}` | `STRING` | Fixed-window rate-limit counters with `PEXPIRE` (`auth_register`, `auth_login`, `auth_refresh`, `job_create`, `schedule_create`). |
-| `runweave:lock:scheduler:leader` | `STRING` | Reserved key prefix (scheduler loops currently coordinate safely via PostgreSQL row locks). |
 
-Redis uses AOF (`appendonly yes`), while **PostgreSQL remains the source of truth**—total Redis loss is recovered automatically via the reconciliation sweep using the same `queued_set` atomic enqueue Lua script.
+**PostgreSQL remains the sole system of truth for queued jobs**—total Redis data loss or unavailability requires no queue reconciliation; workers continue claiming directly via PostgreSQL fallback polling (`runweave.worker.poll-interval-ms`).
 
 ---
 
@@ -58,11 +55,12 @@ Redis uses AOF (`appendonly yes`), while **PostgreSQL remains the source of trut
 
 | Failure Scenario | System Behavior & Mitigation |
 | :--- | :--- |
-| **Redis unavailable during `POST /api/v1/jobs`** | Job and `outbox_events` commit in PostgreSQL. `OutboxDispatcher` retries with exponential backoff; permanently failed events alert and support admin retry. |
-| **Dispatcher crashes after Redis push, before `PUBLISHED`** | `PROCESSING` claim expires (`locked_until`); sweeper resets to `PENDING` and re-publishes. `queued_set` deduplicates if still queued; PostgreSQL atomic claim rejects duplicate pickup. |
+| **Redis unavailable during `POST /api/v1/jobs` or at worker startup** | Job and `outbox_events` commit cleanly in PostgreSQL. `WorkerWakeupPublisher` catches Redis errors after commit without rollback; `OutboxDispatcher` swallows Redis errors so valid outbox events are not falsely marked `FAILED`. Workers boot without failing on `WorkerWakeupSubscriber`, auto-recover Pub/Sub in the background, and claim jobs via `poll-interval-ms` fallback polling. |
+| **Pub/Sub notification dropped or worker busy during signal** | `WorkerPoller` uses a latched `wakeupPending` flag cleared *before* PostgreSQL claim attempts and checked under `wakeupLock` *before* `Condition.awaitNanos(...)`. Mid-poll signals trigger an immediate follow-up check; dropped packets are covered by `poll-interval-ms` fallback polling and backup `OutboxDispatcher` signals. |
+| **Worker capacity saturated with PG backlog** | `WorkerPoller` records `capacitySaturated` under `wakeupLock` when `Semaphore` permits reach 0, and `dispatchExecution()` triggers an immediate local `CAPACITY_RELEASE` wake-up upon releasing a permit. |
 | **Worker crashes (`SIGKILL` / OOM) mid-execution** | Worker heartbeat expires (`30s`). Job lease expires (`60s`). Reaper marks `job_executions` as `TIMED_OUT` and transitions the job to `RETRY_SCHEDULED` (with backoff + outbox) or `DEAD_LETTER`. |
 | **Lease renewal vs. Reaper race (GC pause)** | Renewal/completion locks `jobs` and requires `lease_expires_at > clock_timestamp()`, then updates Redis `runweave:leases` via `ZADD`. Reaper uses a two-step transaction: `SELECT ... FOR UPDATE` by `(job_id, active_execution_id, lease_epoch)` followed by post-lock `lease_expires_at <= clock_timestamp()` revalidation (plus a PostgreSQL fallback scan). Stale Redis entries are repaired via `ZADD`/`ZREM` and never trigger reclamation alone. |
-| **Total Redis data loss** | Reconciliation scans stale `QUEUED` jobs (`> 60s`, no pending outbox) and runs the atomic `queued_set` enqueue Lua script, restoring all missing jobs without duplicating backlogged ones. |
+| **Total Redis data loss** | Zero job loss: queued jobs, delayed schedules, retries, and lease authority reside in PostgreSQL. Workers continue polling PostgreSQL directly while Redis recovers. |
 | **Replayed DLQ job fails a second time** | Partial unique index `uq_dlq_active_job (WHERE reprocessed_at IS NULL)` permits inserting a new DLQ row while retaining prior reprocessed entries. |
 
 ---
@@ -89,4 +87,4 @@ Redis uses AOF (`appendonly yes`), while **PostgreSQL remains the source of trut
 1. **Outbox Polling Latency vs. DB Load**: Polling `outbox_events` every `200ms–500ms` trades sub-50ms dispatch latency for simplicity; `LISTEN/NOTIFY` can be added later if needed.
 2. **PostgreSQL Log Growth**: Storing `job_logs` in PostgreSQL is operationally simple for a modular monolith, but high-volume deployments will eventually require monthly partitioning or archival to object storage.
 3. **At-Least-Once External Side Effects**: Downstream webhook receivers must deduplicate using `X-RunWeave-Idempotency-Key` / `X-RunWeave-Execution-Id` to handle crash-after-HTTP-send scenarios.
-4. **Redis `queued_set` Memory Footprint**: Maintaining `runweave:queue:queued_set` adds ~64 bytes per queued job in Redis; acceptable for millions of queued jobs, though extreme queue depths (>10M) would warrant sharding or stream-based consumers.
+4. **Broadcast Pub/Sub Thundering Herd**: Each `runweave:wakeup:workers` signal wakes all idle workers concurrently; `FOR UPDATE SKIP LOCKED` preserves correctness with one extra indexed PG check per idle peer. If fleets scale beyond a handful of workers, shard channels or targeted permits can be layered later without schema changes.

@@ -420,6 +420,209 @@ class WorkerPollerUnitTest {
         verify(registrationService, times(1)).markOfflineIfIdle();
     }
 
+    @Test
+    void signalWakeupWakesIdlePollerImmediatelyWithoutWaitingForFallbackInterval() throws Exception {
+        AtomicInteger claimCalls = new AtomicInteger();
+        CountDownLatch initialEmptyPollDone = new CountDownLatch(1);
+        CountDownLatch wokenJobExecuted = new CountDownLatch(1);
+        ClaimedJob wokenJob = sampleClaim();
+        AtomicBoolean emitJobOnNextClaim = new AtomicBoolean(false);
+
+        when(jobClaimService.tryClaimNext("worker-unit-1")).thenAnswer(inv -> {
+            claimCalls.incrementAndGet();
+            if (emitJobOnNextClaim.compareAndSet(true, false)) {
+                return Optional.of(wokenJob);
+            }
+            initialEmptyPollDone.countDown();
+            return Optional.empty();
+        });
+        when(jobExecutionRunner.execute(eq(wokenJob), any(ExecutionControl.class))).thenAnswer(inv -> {
+            wokenJobExecuted.countDown();
+            return FinalizationResult.of(FinalizationOutcome.COMPLETED, wokenJob);
+        });
+
+        // 30s fallback ensures test only passes if signalWakeup() wakes the sleeping poller immediately
+        WorkerPoller poller = new WorkerPoller(
+                registrationService, jobClaimService, jobExecutionRunner,
+                properties(2, 30_000, 1_000, 200));
+
+        poller.start();
+        try {
+            assertThat(initialEmptyPollDone.await(2, TimeUnit.SECONDS)).isTrue();
+            emitJobOnNextClaim.set(true);
+            poller.signalWakeup();
+
+            assertThat(wokenJobExecuted.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(claimCalls.get()).isGreaterThanOrEqualTo(2);
+        } finally {
+            poller.stop();
+        }
+    }
+
+    @Test
+    void wakeupArrivingDuringPollCycleIsNotLost() throws Exception {
+        CountDownLatch firstPollInsideClaim = new CountDownLatch(1);
+        CountDownLatch releaseFirstPoll = new CountDownLatch(1);
+        CountDownLatch secondCycleExecuted = new CountDownLatch(1);
+        AtomicInteger pollInvocation = new AtomicInteger();
+        ClaimedJob secondCycleJob = sampleClaim();
+
+        when(jobClaimService.tryClaimNext("worker-unit-1")).thenAnswer(inv -> {
+            int call = pollInvocation.incrementAndGet();
+            if (call == 1) {
+                firstPollInsideClaim.countDown();
+                releaseFirstPoll.await(5, TimeUnit.SECONDS);
+                return Optional.empty();
+            }
+            if (call == 2) {
+                return Optional.of(secondCycleJob);
+            }
+            return Optional.empty();
+        });
+        when(jobExecutionRunner.execute(eq(secondCycleJob), any(ExecutionControl.class))).thenAnswer(inv -> {
+            secondCycleExecuted.countDown();
+            return FinalizationResult.of(FinalizationOutcome.COMPLETED, secondCycleJob);
+        });
+
+        WorkerPoller poller = new WorkerPoller(
+                registrationService, jobClaimService, jobExecutionRunner,
+                properties(1, 30_000, 1_000, 200));
+
+        poller.start();
+        try {
+            assertThat(firstPollInsideClaim.await(2, TimeUnit.SECONDS)).isTrue();
+            // Arrive while pollLoop() is in-flight right before it sees empty and tries to sleep
+            poller.signalWakeup();
+            releaseFirstPoll.countDown();
+
+            assertThat(secondCycleExecuted.await(2, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            releaseFirstPoll.countDown();
+            poller.stop();
+        }
+    }
+
+    @Test
+    void capacityReleaseImmediatelyWakesSaturatedPollerToDrainBacklog() throws Exception {
+        int maxConcurrency = 2;
+        int totalJobs = 5;
+        AtomicInteger remainingJobs = new AtomicInteger(totalJobs);
+        CountDownLatch initialBatchRunning = new CountDownLatch(maxConcurrency);
+        CountDownLatch releaseInitialBatch = new CountDownLatch(1);
+        CountDownLatch allExecuted = new CountDownLatch(totalJobs);
+
+        when(jobClaimService.tryClaimNext("worker-unit-1")).thenAnswer(inv -> {
+            if (remainingJobs.getAndDecrement() > 0) {
+                return Optional.of(sampleClaim());
+            }
+            return Optional.empty();
+        });
+
+        AtomicInteger startedCount = new AtomicInteger();
+        doAnswer(inv -> {
+            int idx = startedCount.incrementAndGet();
+            if (idx <= maxConcurrency) {
+                initialBatchRunning.countDown();
+                releaseInitialBatch.await(5, TimeUnit.SECONDS);
+            }
+            allExecuted.countDown();
+            return FinalizationResult.of(FinalizationOutcome.COMPLETED, inv.getArgument(0));
+        }).when(jobExecutionRunner).execute(any(ClaimedJob.class), any(ExecutionControl.class));
+
+        // 30s fallback: backlog beyond capacity MUST be drained via capacity-release wake-up
+        WorkerPoller poller = new WorkerPoller(
+                registrationService, jobClaimService, jobExecutionRunner,
+                properties(maxConcurrency, 30_000, 2_000, 500));
+
+        poller.start();
+        try {
+            assertThat(initialBatchRunning.await(2, TimeUnit.SECONDS)).isTrue();
+            releaseInitialBatch.countDown();
+            assertThat(allExecuted.await(2, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            releaseInitialBatch.countDown();
+            poller.stop();
+        }
+        assertThat(poller.availableCapacityPermits()).isEqualTo(maxConcurrency);
+    }
+
+    @Test
+    void stopWakesIdlePollerImmediatelyWithoutWaitingForFallbackInterval() throws Exception {
+        CountDownLatch idleEntered = new CountDownLatch(1);
+        when(jobClaimService.tryClaimNext("worker-unit-1")).thenAnswer(inv -> {
+            idleEntered.countDown();
+            return Optional.empty();
+        });
+
+        WorkerPoller poller = new WorkerPoller(
+                registrationService, jobClaimService, jobExecutionRunner,
+                properties(1, 60_000, 1_000, 500));
+
+        poller.start();
+        assertThat(idleEntered.await(2, TimeUnit.SECONDS)).isTrue();
+
+        long startNanos = System.nanoTime();
+        poller.stop();
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+
+        assertThat(poller.isRunning()).isFalse();
+        assertThat(elapsedMs).isLessThan(2_000L);
+    }
+
+    @Test
+    void concurrentSignalsBetweenEmptyClaimAndAwaitNeverLoseWakeup() throws Exception {
+        int waves = 25;
+        AtomicInteger availableJobs = new AtomicInteger(0);
+        AtomicInteger emptyPollsObserved = new AtomicInteger(0);
+        CountDownLatch completedAllWaves = new CountDownLatch(waves);
+
+        when(jobClaimService.tryClaimNext("worker-unit-1")).thenAnswer(inv -> {
+            if (availableJobs.getAndDecrement() > 0) {
+                return Optional.of(sampleClaim());
+            }
+            availableJobs.incrementAndGet(); // restore 0
+            emptyPollsObserved.incrementAndGet();
+            return Optional.empty();
+        });
+        when(jobExecutionRunner.execute(any(ClaimedJob.class), any(ExecutionControl.class))).thenAnswer(inv -> {
+            completedAllWaves.countDown();
+            return FinalizationResult.of(FinalizationOutcome.COMPLETED, inv.getArgument(0));
+        });
+
+        // 30s fallback: any lost signal between empty claim and Condition.await will stall for 30s
+        WorkerPoller poller = new WorkerPoller(
+                registrationService, jobClaimService, jobExecutionRunner,
+                properties(2, 30_000, 1_000, 200));
+
+        poller.start();
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (emptyPollsObserved.get() < 1 && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertThat(emptyPollsObserved.get()).isGreaterThanOrEqualTo(1);
+
+            for (int wave = 0; wave < waves; wave++) {
+                int beforeEmpty = emptyPollsObserved.get();
+                availableJobs.incrementAndGet();
+                poller.signalWakeup();
+
+                long targetCompleted = waves - wave - 1;
+                while (completedAllWaves.getCount() > targetCompleted && System.nanoTime() < deadline) {
+                    Thread.onSpinWait();
+                }
+                assertThat(completedAllWaves.getCount()).isEqualTo(targetCompleted);
+                // Wait for poller to reach the next empty check so the next wave races near awaitNextCycle entry
+                while (emptyPollsObserved.get() <= beforeEmpty && System.nanoTime() < deadline) {
+                    Thread.onSpinWait();
+                }
+            }
+            assertThat(completedAllWaves.await(5, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            poller.stop();
+        }
+    }
+
     private static RunWeaveProperties properties(
             int maxConcurrency,
             long pollIntervalMs,
@@ -430,7 +633,7 @@ class WorkerPollerUnitTest {
                 new RunWeaveProperties.JwtProperties("0123456789abcdef0123456789abcdef", 900, 604800),
                 new RunWeaveProperties.WorkerProperties(
                         maxConcurrency, pollIntervalMs, 10_000, 30, 15_000, 60_000, graceMs, cleanupMs),
-                new RunWeaveProperties.SchedulerProperties(1000, 15000, 30000, 15000, 250, 10, 120, 50, 50, 100, 60, 50),
+                new RunWeaveProperties.SchedulerProperties(1000, 15000, 30000, 15000, 250, 10, 120, 50, 50, 50),
                 new RunWeaveProperties.RetryProperties(300_000),
                 new RunWeaveProperties.RateLimitProperties(false,
                         new RunWeaveProperties.RateLimitProperties.LimitPolicy(5, 60),

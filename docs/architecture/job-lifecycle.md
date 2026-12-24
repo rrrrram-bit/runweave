@@ -58,11 +58,11 @@ flowchart LR
 
 ## 3. Transactional Outbox & Two-Phase Dispatch
 
-### 3.1 Atomic Persistence
-`POST /api/v1/jobs`, recurring schedule spawning, delayed/retry promotion, and DLQ replay all insert an `outbox_events` row (`status = 'PENDING'`) in the **same PostgreSQL transaction** as the `jobs` state change.
+### 3.1 Atomic Persistence & Post-Commit Wake-up
+`POST /api/v1/jobs`, recurring schedule spawning, delayed/retry promotion, and DLQ replay all insert an `outbox_events` row (`status = 'PENDING'`) in the **same PostgreSQL transaction** as the `jobs` state change. When `enqueueReady(...)` executes inside an active transaction, `WorkerWakeupPublisher` registers a `TransactionSynchronization.afterCommit()` callback coalesced to **one wake-up notification per transaction** on `runweave:wakeup:workers`. Rolled-back transactions emit zero signals, and Redis publish failures are caught and metered without rolling back PostgreSQL work.
 
-### 3.2 Outbox Dispatcher (No DB Locks Held During Redis I/O)
-To avoid holding PostgreSQL row locks across network calls to Redis, the Outbox Dispatcher uses a **three-step claim-publish-finalize** cycle:
+### 3.2 Outbox Dispatcher (Backup Wake-up Outside DB Transactions)
+To avoid holding PostgreSQL row locks across network calls to Redis, the Outbox Dispatcher uses a **three-step claim-dispatch-finalize** cycle:
 1. **Claim Transaction (`TX1`)**:
    ```sql
    WITH claimed AS (
@@ -81,40 +81,37 @@ To avoid holding PostgreSQL row locks across network calls to Redis, the Outbox 
    RETURNING *;
    ```
    `TX1` commits immediately, releasing all row locks. A fresh `claim_token` (`UUID`) is generated for every `PROCESSING` claim.
-2. **Publish Outside Transaction**:
-   For each claimed event, the dispatcher calls Redis (using the atomic enqueue Lua script for `READY`/`REPLAY` events or `ZADD runweave:queue:delayed` for `DELAYED` events).
+2. **Validate & Best-Effort Backup Wake-up Outside Transaction**:
+   For each claimed event, the dispatcher validates the event type and required payload fields (`jobId`, `priority`, `nextRunAtEpochMs`). For `JOB_ENQUEUE_READY` / `JOB_REPLAY_ENQUEUE`, it attempts at most **one** best-effort wake-up publish (`OUTBOX_DISPATCHER`) per claimed batch on `runweave:wakeup:workers`. Redis connection errors are swallowed and metered cleanly (`runweave.worker.wakeup.published{outcome="failed"}`) rather than failing healthy outbox events.
 3. **Finalize Transaction (`TX2`)**:
    - **Success**: `UPDATE outbox_events SET status = 'PUBLISHED', published_at = clock_timestamp(), claim_token = NULL, locked_by = NULL, locked_until = NULL WHERE id = :id AND status = 'PROCESSING' AND locked_by = :dispatcherId AND claim_token = :claimToken`.
-   - **Failure**: Increment `retry_count`. If `retry_count < max_retries`, reset `status = 'PENDING'` with exponential backoff on `next_attempt_at` and `last_error`; otherwise set `status = 'FAILED'`. Each failed dispatch update increments the `runweave.outbox.dispatch.failures` Micrometer counter, and `RunWeaveMetrics` reports `FAILED` totals via `runweave.outbox.events{status="FAILED"}`. Always require `AND claim_token = :claimToken` and clear `claim_token = NULL, locked_by = NULL, locked_until = NULL`.
+   - **Failure (Validation / Payload / Internal Error)**: Increment `retry_count`. If `retry_count < max_retries`, reset `status = 'PENDING'` with exponential backoff on `next_attempt_at` and `last_error`; otherwise set `status = 'FAILED'`. Each failed dispatch update increments the `runweave.outbox.dispatch.failures` Micrometer counter, and `RunWeaveMetrics` reports `FAILED` totals via `runweave.outbox.events{status="FAILED"}`. Always require `AND claim_token = :claimToken` and clear `claim_token = NULL, locked_by = NULL, locked_until = NULL`.
 
 ### 3.3 Expired `PROCESSING` Recovery & Admin Recovery
 - Every `15s`, a recovery sweep resets expired claims (`status = 'PROCESSING' AND locked_until <= clock_timestamp()`) back to `PENDING` (incrementing `retry_count`, or `FAILED` if exhausted) and clears `claim_token = NULL`, `locked_by = NULL`, `locked_until = NULL`.
 - Because `TX2` requires the exact `claim_token` generated in `TX1`, a stale dispatcher that wakes up after its `PROCESSING` claim expired cannot overwrite or finalize a newer claim.
 - Permanently `FAILED` events can be inspected via `GET /api/v1/admin/outbox?status=FAILED` and re-queued via `POST /api/v1/admin/outbox/{eventId}/retry`.
-- **At-Least-Once Delivery**: If a dispatcher crashes after publishing to Redis but before `TX2`, recovery re-publishes the event. Duplicate messages are harmless because of Redis `queued_set` deduplication and PostgreSQL's atomic job claim.
+- **At-Least-Once Delivery**: Because `jobs` in PostgreSQL is the sole authoritative queue, redundant wake-ups or Redis outages never duplicate or lose jobs; `FOR UPDATE SKIP LOCKED` claims each `QUEUED` job exclusively.
 
 ---
 
-## 4. Redis Queue Maintenance, Promotion & Reconciliation
+## 4. Signal-Driven Polling, Fallback & Delayed Promotion
 
-### 4.1 Atomic Redis Queue Operations (`RedisQueueService`)
-- **Authoritative Claiming Note**: Workers claim jobs **directly from PostgreSQL** (`FOR UPDATE SKIP LOCKED`), not via Redis queue pops. `RedisQueueService` still maintains auxiliary Redis queue structures safely via atomic Lua scripts:
-  - **Enqueue Lua Script** (`KEYS[1] = runweave:queue:queued_set`, `KEYS[2] = runweave:queue:ready:{priority}`, `ARGV[1] = jobId`): checks `SISMEMBER` and pushes to `ready:{priority}` only when absent.
-  - **Remove Queued Lua Script** (`removeQueued`): atomically removes `jobId` from `queued_set` and all four `ready:*` lists asynchronously once claimed or pruned during reconciliation.
-  - **Atomic Ready Pop (`atomicPopReady`)**: available queue primitive for priority-ordered pop + `SREM` (with 10% anti-starvation check), used by queue consistency/concurrency tests rather than worker claiming.
+### 4.1 Worker Wake-Up & Fallback Polling (`WorkerWakeupSubscriber` + `WorkerPoller`)
+- Workers subscribe to Redis Pub/Sub channel `runweave:wakeup:workers` via `WorkerWakeupSubscriber` (when `runweave.worker.wakeup-enabled=true`).
+- Idle pollers wait on a lock-guarded `Condition.awaitNanos(pollIntervalMs)` rather than sleeping blindly between polls:
+  - **Immediate wake-up (`WAKEUP`)**: Pub/Sub notifications set a latched `wakeupPending` flag under `wakeupLock` and signal `wakeupCondition`. Because `wakeupPending` is cleared *before* entering PostgreSQL claiming and re-checked under `wakeupLock` *before* sleeping, notifications arriving mid-poll are never lost.
+  - **Capacity release (`CAPACITY_RELEASE`)**: If polling stops due to `Semaphore(maxConcurrency)` saturation, finishing an execution releases a permit and immediately signals the poller loop to drain remaining `QUEUED` backlog.
+  - **Bounded fallback polling (`FALLBACK`)**: When `poll-interval-ms` elapses without a signal, workers still poll PostgreSQL—guaranteeing uninterrupted execution if Redis is unavailable at startup, restarts mid-run, or drops a Pub/Sub notification.
 
-### 4.2 Delayed-Job & Retry Promotion
-1. Scheduler pops due `jobId`s from `runweave:queue:delayed` (`ZRANGEBYSCORE` + `ZREM` via Lua) and also runs a PostgreSQL fallback query (`idx_jobs_status_next_run`) for `status IN ('PENDING', 'RETRY_SCHEDULED') AND next_run_at <= NOW()`.
-2. In PostgreSQL, updates `jobs` (`status = 'QUEUED', next_run_at = NULL, version = version + 1`) and inserts `JOB_ENQUEUE_READY` into `outbox_events`.
+### 4.2 Delayed-Job & Retry Promotion (`DelayedJobPromoter`)
+1. Every `1s`, `DelayedJobPromotionService` locks due delayed/retry jobs directly in PostgreSQL (`idx_jobs_status_next_run`) for `status IN ('PENDING', 'RETRY_SCHEDULED') AND next_run_at <= clock_timestamp() FOR UPDATE SKIP LOCKED`.
+2. In PostgreSQL, updates `jobs` (`status = 'QUEUED', next_run_at = NULL, version = version + 1`), persists `JOB_ENQUEUE_READY` into `outbox_events`, and emits one coalesced post-commit wake-up notification for the promoted batch.
 
-### 4.3 Safe Reconciliation & Total Redis Loss Recovery
-If Redis loses all data (`ready:*`, `queued_set`, `delayed` wiped):
-- The Scheduler periodically queries PostgreSQL for:
-  1. `QUEUED` jobs with `active_execution_id IS NULL AND updated_at < NOW() - INTERVAL '60 seconds'` and `NOT EXISTS (SELECT 1 FROM outbox_events WHERE aggregate_id = jobs.id AND status IN ('PENDING', 'PROCESSING'))`.
-  2. `PENDING` / `RETRY_SCHEDULED` jobs with `next_run_at <= NOW()`.
-- For each candidate, it runs the **same atomic Enqueue Lua script** (`SISMEMBER queued_set`):
-  - Under normal backlog (job is legitimately waiting in Redis), `SISMEMBER` returns `1` -> **no-op**, preventing duplicate flooding.
-  - After Redis data loss, `SISMEMBER` returns `0` -> job is atomically restored to `ready:{priority}` and `queued_set`.
+### 4.3 Redis Outage & Total Data Loss Behavior
+Because Redis stores no authoritative queue lists or `queued_set` deduplication state:
+- A complete Redis flush, restart, or network partition causes **zero lost jobs**—no Redis queue backfill or reconciliation sweep is needed.
+- Producers and `OutboxDispatcher` catch Redis publish failures cleanly, and workers continue claiming directly from PostgreSQL on `runweave.worker.poll-interval-ms` and automatically re-subscribe in background recovery once Redis returns.
 
 ---
 
@@ -122,7 +119,7 @@ If Redis loses all data (`ready:*`, `queued_set`, `delayed` wiped):
 
 ### 5.1 Atomic Claim (`lease_epoch` + `active_execution_id`)
 1. Worker acquires a `Semaphore(maxConcurrency)` permit before claiming work.
-2. Worker claims the next ready job directly from PostgreSQL (`ORDER BY CASE priority WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END ASC, created_at ASC, id ASC ... FOR UPDATE SKIP LOCKED`), generates `executionId = UUID.randomUUID()` and `leaseToken = UUID.randomUUID()`, and asynchronously removes the claimed `jobId` from Redis `queued_set` and `ready:*` lists via `RedisQueueService.removeQueued(jobId)`.
+2. Worker claims the next ready job directly from PostgreSQL (`ORDER BY CASE priority WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'NORMAL' THEN 2 WHEN 'LOW' THEN 3 ELSE 4 END ASC, created_at ASC, id ASC ... FOR UPDATE SKIP LOCKED`) and generates `executionId = UUID.randomUUID()` and `leaseToken = UUID.randomUUID()`.
 3. In a **single PostgreSQL transaction** (using `DEFERRABLE INITIALLY DEFERRED` FK on `active_execution_id`):
    ```sql
    UPDATE jobs

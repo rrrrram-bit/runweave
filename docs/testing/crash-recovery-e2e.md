@@ -11,7 +11,7 @@ Verify that RunWeave's distributed lease-expiration, reaper reclamation, retry s
 RunWeave separates durable state management in PostgreSQL from low-latency dispatch in Redis:
 
 1. **Ingress (`api` profile):** `JobController` / `JobService` persists the job in PostgreSQL (`jobs`) and writes a `JOB_ENQUEUE_READY` event to `outbox_events` in the same transaction.
-2. **Dispatch (`scheduler` profile):** `OutboxDispatcher` (`250 ms` poll) claims outbox events and pushes the job ID into Redis priority queues (`runweave:queue:ready:{priority}` + `runweave:queue:queued_set`).
+2. **Dispatch (`scheduler` profile):** At the time of this E2E run, `OutboxDispatcher` (`250 ms` poll) claimed outbox events and pushed job IDs into legacy Redis priority queues (`runweave:queue:ready:{priority}` + `runweave:queue:queued_set`). *(Phase 2 replaced those Redis queue structures with best-effort Redis Pub/Sub worker wake-up notifications on `runweave:wakeup:workers` plus PostgreSQL fallback polling, while worker claiming, leases, and reaper behavior remain unchanged.)*
 3. **Claim & Lease (`worker` profile):** `WorkerPoller` calls `JobClaimService.tryClaimNext(workerId)`, which atomically locks the highest-priority `QUEUED` job (`FOR UPDATE SKIP LOCKED`), reserves capacity on `workers`, increments `lease_epoch`, assigns a fresh `lease_token` and `lease_expires_at` (`clock_timestamp() + 60s`), and creates a `RUNNING` row in `job_executions`.
 4. **Lease Renewal (`worker` profile):** `JobLeaseRenewalManager` renews `lease_expires_at` every `15s` (`lease-renewal-interval-ms: 15000`) and mirrors the lease to Redis (`runweave:leases`).
 5. **Crash Detection & Reclamation (`scheduler` profile):**

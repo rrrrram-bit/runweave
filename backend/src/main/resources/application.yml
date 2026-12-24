@@ -55,7 +55,8 @@ runweave:
     refresh-token-expiration-seconds: 604800
   worker:
     max-concurrency: ${RUNWEAVE_WORKER_MAX_CONCURRENCY:50}
-    poll-interval-ms: 250
+    poll-interval-ms: ${RUNWEAVE_WORKER_POLL_INTERVAL_MS:250}
+    wakeup-enabled: ${RUNWEAVE_WORKER_WAKEUP_ENABLED:true}
     heartbeat-interval-ms: 10000
     heartbeat-ttl-seconds: 30
     lease-renewal-interval-ms: 15000
@@ -72,8 +73,6 @@ runweave:
     outbox-claim-lock-seconds: 120
     promote-batch-size: 50
     schedule-batch-size: 50
-    reconcile-batch-size: 100
-    reconcile-stale-seconds: 60
     reaper-batch-size: 50
   retry:
     max-delay-ms: 300000

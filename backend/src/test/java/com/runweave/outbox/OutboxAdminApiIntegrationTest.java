@@ -15,6 +15,8 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.listener.ChannelTopic;
+import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
@@ -35,6 +37,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -427,16 +430,26 @@ class OutboxAdminApiIntegrationTest {
             pool.shutdownNow();
         }
 
-        // Dispatch via existing OutboxDispatcher
-        outboxDispatcher.dispatchPendingEvents();
+        CountDownLatch wakeupReceived = new CountDownLatch(1);
+        RedisMessageListenerContainer listener = new RedisMessageListenerContainer();
+        listener.setConnectionFactory(Objects.requireNonNull(redisTemplate.getConnectionFactory()));
+        listener.addMessageListener((msg, pattern) -> wakeupReceived.countDown(),
+                ChannelTopic.of(RedisKeys.WORKER_WAKEUP_CHANNEL));
+        listener.afterPropertiesSet();
+        listener.start();
+        try {
+            // Dispatch via existing OutboxDispatcher
+            outboxDispatcher.dispatchPendingEvents();
 
-        OutboxEvent published = outboxEventRepository.findById(failed.getId()).orElseThrow();
-        assertThat(published.getStatus()).isEqualTo(OutboxStatus.PUBLISHED);
-        assertThat(published.getPublishedAt()).isNotNull();
-        assertThat(published.getClaimToken()).isNull();
-
-        List<String> readyItems = redisTemplate.opsForList().range(RedisKeys.readyQueue(JobPriority.HIGH), 0, -1);
-        assertThat(readyItems).contains(jobId.toString());
+            OutboxEvent published = outboxEventRepository.findById(failed.getId()).orElseThrow();
+            assertThat(published.getStatus()).isEqualTo(OutboxStatus.PUBLISHED);
+            assertThat(published.getPublishedAt()).isNotNull();
+            assertThat(published.getClaimToken()).isNull();
+            assertThat(wakeupReceived.await(5, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            listener.stop();
+            listener.destroy();
+        }
     }
 
     private User saveUser(String email, Role role) {
