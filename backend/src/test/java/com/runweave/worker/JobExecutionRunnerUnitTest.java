@@ -415,6 +415,7 @@ class JobExecutionRunnerUnitTest {
         when(finalizer.finalizeFailure(eq(shutdownClaim), eq("Job execution cancelled (WORKER_SHUTDOWN)"), eq(true), eq(false)))
                 .thenReturn(FinalizationResult.of(FinalizationOutcome.FAILED_RETRY_SCHEDULED, shutdownClaim));
 
+        CountDownLatch shutdownTriggered = new CountDownLatch(1);
         Thread triggerShutdown = new Thread(() -> {
             try {
                 if (handlerEntered.await(2, TimeUnit.SECONDS)) {
@@ -422,17 +423,29 @@ class JobExecutionRunnerUnitTest {
                 }
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
+            } finally {
+                shutdownTriggered.countDown();
             }
         });
         triggerShutdown.start();
-        FinalizationResult shutdownRes = runner.execute(shutdownClaim, parentShutdown);
-        triggerShutdown.join(2000);
-        assertThat(shutdownRes.outcome()).isEqualTo(FinalizationOutcome.FAILED_RETRY_SCHEDULED);
-        assertThat(Thread.currentThread().isInterrupted()).isFalse();
+        try {
+            FinalizationResult shutdownRes = runner.execute(shutdownClaim, parentShutdown);
+            assertThat(shutdownTriggered.await(2, TimeUnit.SECONDS)).isTrue();
+            triggerShutdown.join(2000);
+            assertThat(triggerShutdown.isAlive()).isFalse();
+            assertThat(shutdownRes.outcome()).isEqualTo(FinalizationOutcome.FAILED_RETRY_SCHEDULED);
+            assertThat(Thread.currentThread().isInterrupted()).isFalse();
+            verify(finalizer).finalizeFailure(
+                    eq(shutdownClaim), eq("Job execution cancelled (WORKER_SHUTDOWN)"), eq(true), eq(false));
+        } finally {
+            handlerEntered.countDown();
+            runner.shutdownWatchdog();
+        }
 
         // External thread interrupt without ExecutionControl cancellation: finalizer runs clean, flag restored afterwards
         Thread caller = Thread.currentThread();
         CountDownLatch extEntered = new CountDownLatch(1);
+        CountDownLatch interrupterFinished = new CountDownLatch(1);
         AtomicBoolean finalizerSawInterrupt = new AtomicBoolean(true);
         JobHandler extBlocking = new JobHandler() {
             @Override
@@ -463,16 +476,26 @@ class JobExecutionRunnerUnitTest {
                 }
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
+            } finally {
+                interrupterFinished.countDown();
             }
         });
         interrupter.start();
         try {
-            extRunner.execute(extClaim);
-            interrupter.join(2000);
+            FinalizationResult extRes = extRunner.execute(extClaim);
+            assertThat(extRes.outcome()).isEqualTo(FinalizationOutcome.FAILED_RETRY_SCHEDULED);
             assertThat(finalizerSawInterrupt.get()).isFalse();
-            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+            // Assert and clear the preserved interrupt flag before waiting on helper thread termination.
+            assertThat(Thread.interrupted()).isTrue();
+            assertThat(interrupterFinished.await(2, TimeUnit.SECONDS)).isTrue();
+            interrupter.join(2000);
+            assertThat(interrupter.isAlive()).isFalse();
+            verify(finalizer).finalizeFailure(eq(extClaim), eq("Job execution interrupted"), eq(true), eq(false));
         } finally {
             Thread.interrupted();
+            extEntered.countDown();
+            interrupter.join(2000);
+            extRunner.shutdownWatchdog();
         }
     }
 

@@ -104,8 +104,8 @@ runweave:
       max-requests: 20
       window-seconds: 60
     job-create:
-      max-requests: 60
-      window-seconds: 60
+      max-requests: ${RUNWEAVE_RATE_LIMIT_JOB_CREATE_MAX_REQUESTS:60}
+      window-seconds: ${RUNWEAVE_RATE_LIMIT_JOB_CREATE_WINDOW_SECONDS:60}
     schedule-create:
       max-requests: 30
       window-seconds: 60
