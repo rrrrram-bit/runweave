@@ -22,7 +22,8 @@ public record ClaimedJob(
         UUID leaseToken,
         Instant leaseExpiresAt,
         long timeoutMs,
-        String idempotencyKey
+        String idempotencyKey,
+        Long claimStartedNanos
 ) {
 
     public ClaimedJob(
@@ -37,7 +38,23 @@ public record ClaimedJob(
             Instant leaseExpiresAt,
             long timeoutMs
     ) {
-        this(jobId, executionId, workerId, jobType, payload, attemptNumber, leaseEpoch, leaseToken, leaseExpiresAt, timeoutMs, null);
+        this(jobId, executionId, workerId, jobType, payload, attemptNumber, leaseEpoch, leaseToken, leaseExpiresAt, timeoutMs, null, null);
+    }
+
+    public ClaimedJob(
+            UUID jobId,
+            UUID executionId,
+            String workerId,
+            JobType jobType,
+            Map<String, Object> payload,
+            int attemptNumber,
+            long leaseEpoch,
+            UUID leaseToken,
+            Instant leaseExpiresAt,
+            long timeoutMs,
+            String idempotencyKey
+    ) {
+        this(jobId, executionId, workerId, jobType, payload, attemptNumber, leaseEpoch, leaseToken, leaseExpiresAt, timeoutMs, idempotencyKey, null);
     }
 
     public ClaimedJob {

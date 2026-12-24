@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /**
  * Manages fenced PostgreSQL lease renewals for active job executions using a shared,
@@ -52,6 +53,7 @@ public class JobLeaseRenewalManager implements AutoCloseable {
     private final ScheduledExecutorService scheduler;
     private final ExecutorService redisMirrorExecutor;
     private final LongSupplier nanoTimeSource;
+    private final Supplier<Instant> instantSource;
     private final boolean ownsScheduler;
     private final boolean ownsRedisMirrorExecutor;
     private final AtomicInteger activeRenewals = new AtomicInteger(0);
@@ -71,6 +73,7 @@ public class JobLeaseRenewalManager implements AutoCloseable {
                 createBoundedScheduler(properties),
                 createBoundedRedisMirrorExecutor(properties),
                 System::nanoTime,
+                Instant::now,
                 true,
                 true
         );
@@ -93,6 +96,31 @@ public class JobLeaseRenewalManager implements AutoCloseable {
                 scheduler,
                 createBoundedRedisMirrorExecutor(properties),
                 nanoTimeSource,
+                Instant::now,
+                ownsScheduler,
+                true
+        );
+    }
+
+    JobLeaseRenewalManager(
+            JobRepository jobRepository,
+            RedisQueueService redisQueueService,
+            RunWeaveProperties properties,
+            PlatformTransactionManager transactionManager,
+            ScheduledExecutorService scheduler,
+            LongSupplier nanoTimeSource,
+            Supplier<Instant> instantSource,
+            boolean ownsScheduler
+    ) {
+        this(
+                jobRepository,
+                redisQueueService,
+                properties,
+                transactionManager,
+                scheduler,
+                createBoundedRedisMirrorExecutor(properties),
+                nanoTimeSource,
+                instantSource,
                 ownsScheduler,
                 true
         );
@@ -109,6 +137,32 @@ public class JobLeaseRenewalManager implements AutoCloseable {
             boolean ownsScheduler,
             boolean ownsRedisMirrorExecutor
     ) {
+        this(
+                jobRepository,
+                redisQueueService,
+                properties,
+                transactionManager,
+                scheduler,
+                redisMirrorExecutor,
+                nanoTimeSource,
+                Instant::now,
+                ownsScheduler,
+                ownsRedisMirrorExecutor
+        );
+    }
+
+    JobLeaseRenewalManager(
+            JobRepository jobRepository,
+            RedisQueueService redisQueueService,
+            RunWeaveProperties properties,
+            PlatformTransactionManager transactionManager,
+            ScheduledExecutorService scheduler,
+            ExecutorService redisMirrorExecutor,
+            LongSupplier nanoTimeSource,
+            Supplier<Instant> instantSource,
+            boolean ownsScheduler,
+            boolean ownsRedisMirrorExecutor
+    ) {
         this.jobRepository = Objects.requireNonNull(jobRepository, "jobRepository must not be null");
         this.redisQueueService = Objects.requireNonNull(redisQueueService, "redisQueueService must not be null");
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
@@ -118,6 +172,7 @@ public class JobLeaseRenewalManager implements AutoCloseable {
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler must not be null");
         this.redisMirrorExecutor = Objects.requireNonNull(redisMirrorExecutor, "redisMirrorExecutor must not be null");
         this.nanoTimeSource = Objects.requireNonNull(nanoTimeSource, "nanoTimeSource must not be null");
+        this.instantSource = Objects.requireNonNull(instantSource, "instantSource must not be null");
         this.ownsScheduler = ownsScheduler;
         this.ownsRedisMirrorExecutor = ownsRedisMirrorExecutor;
     }
@@ -160,12 +215,44 @@ public class JobLeaseRenewalManager implements AutoCloseable {
     }
 
     /**
-     * Performs an immediate fenced PostgreSQL lease renewal and, if valid, schedules
-     * fixed-delay periodic renewals bounded by {@code maxConcurrency}.
+     * Validates the claimed lease against claim-time expiry and monotonic dispatch delay, then
+     * schedules fixed-delay periodic PostgreSQL lease renewals bounded by {@code maxConcurrency}
+     * without issuing a redundant synchronous database update at start.
      */
     public LeaseRenewalHandle startRenewal(ClaimedJob claim, ExecutionControl executionControl) {
         Objects.requireNonNull(claim, "claim must not be null");
         Objects.requireNonNull(executionControl, "executionControl must not be null");
+
+        if (executionControl.isExpired() || executionControl.isCancelled()) {
+            return LeaseRenewalHandle.noop();
+        }
+
+        Instant now = instantSource.get();
+        if (!claim.leaseExpiresAt().isAfter(now)) {
+            log.warn("Claimed lease already expired for job {} execution {} (leaseExpiresAt={}); cancelling before execution",
+                    claim.jobId(), claim.executionId(), claim.leaseExpiresAt());
+            executionControl.cancel(CancellationReason.LEASE_LOST);
+            return LeaseRenewalHandle.noop();
+        }
+
+        long safetyWindowNanos = TimeUnit.MILLISECONDS.toNanos(properties.worker().effectiveLeaseSafetyWindowMs());
+        long renewalIntervalNanos = TimeUnit.MILLISECONDS.toNanos(properties.worker().effectiveLeaseRenewalIntervalMs());
+        long nowNanos = nanoTimeSource.getAsLong();
+        long initialConfirmedNanos = nowNanos;
+        long remainingSafetyNanos = safetyWindowNanos;
+        if (claim.claimStartedNanos() != null) {
+            long elapsedSinceClaimNanos = Math.max(0L, nowNanos - claim.claimStartedNanos());
+            if (elapsedSinceClaimNanos >= safetyWindowNanos) {
+                log.warn("Worker dispatch delayed past lease safety window for job {} execution {} (elapsed={}ms >= {}ms); cancelling before execution",
+                        claim.jobId(), claim.executionId(),
+                        TimeUnit.NANOSECONDS.toMillis(elapsedSinceClaimNanos),
+                        TimeUnit.NANOSECONDS.toMillis(safetyWindowNanos));
+                executionControl.cancel(CancellationReason.LEASE_LOST);
+                return LeaseRenewalHandle.noop();
+            }
+            initialConfirmedNanos = claim.claimStartedNanos();
+            remainingSafetyNanos = safetyWindowNanos - elapsedSinceClaimNanos;
+        }
 
         int maxConcurrency = Math.max(1, properties.worker().maxConcurrency());
         if (!reserveRenewalSlot(maxConcurrency)) {
@@ -175,24 +262,15 @@ public class JobLeaseRenewalManager implements AutoCloseable {
             return LeaseRenewalHandle.noop();
         }
 
-        long safetyWindowNanos = TimeUnit.MILLISECONDS.toNanos(properties.worker().effectiveLeaseSafetyWindowMs());
-        long renewalIntervalNanos = TimeUnit.MILLISECONDS.toNanos(properties.worker().effectiveLeaseRenewalIntervalMs());
-
         ActiveRenewalHandle handle = new ActiveRenewalHandle(
-                claim, executionControl, safetyWindowNanos, renewalIntervalNanos);
+                claim, executionControl, safetyWindowNanos, renewalIntervalNanos, initialConfirmedNanos);
 
         try {
-            // Immediate synchronous renewal confirms ownership before handler starts
-            RenewalOutcome initialOutcome = handle.performRenewalStep(true);
-            if (!initialOutcome.continueRenewing() || executionControl.isCancelled()) {
-                handle.close();
-                return LeaseRenewalHandle.noop();
-            }
-
             AutoCloseable cancelReg = executionControl.onCancel(handle::stopScheduling);
             handle.setCancelListenerRegistration(cancelReg);
 
-            if (!handle.scheduleNext(initialOutcome.nextDelayNanos())) {
+            long initialDelayNanos = Math.max(1L, Math.min(renewalIntervalNanos, remainingSafetyNanos));
+            if (!handle.scheduleNext(initialDelayNanos)) {
                 handle.close();
                 return LeaseRenewalHandle.noop();
             }
@@ -314,7 +392,7 @@ public class JobLeaseRenewalManager implements AutoCloseable {
         private final long safetyWindowNanos;
         private final long renewalIntervalNanos;
         private volatile long lastConfirmedNanos;
-        private volatile boolean confirmedOnce = false;
+        private volatile boolean confirmedOnce;
         private final AtomicBoolean closed = new AtomicBoolean(false);
         private final AtomicBoolean slotReleased = new AtomicBoolean(false);
         private final Object inFlightLock = new Object();
@@ -325,12 +403,16 @@ public class JobLeaseRenewalManager implements AutoCloseable {
                 ClaimedJob claim,
                 ExecutionControl executionControl,
                 long safetyWindowNanos,
-                long renewalIntervalNanos
+                long renewalIntervalNanos,
+                long initialConfirmedNanos
         ) {
             this.claim = claim;
             this.executionControl = executionControl;
             this.safetyWindowNanos = safetyWindowNanos;
             this.renewalIntervalNanos = renewalIntervalNanos;
+            // Anchor safety cutoff monotonically to the freshly committed PostgreSQL claim lease.
+            this.lastConfirmedNanos = initialConfirmedNanos;
+            this.confirmedOnce = true;
         }
 
         boolean scheduleNext(long delayNanos) {

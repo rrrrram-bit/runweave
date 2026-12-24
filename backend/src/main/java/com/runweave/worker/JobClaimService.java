@@ -84,6 +84,8 @@ public class JobClaimService {
         int attemptNumber = jobExecutionRepository.findNextAttemptNumber(job.getId());
         long nextLeaseEpoch = job.getLeaseEpoch() + 1L;
         long leaseDurationMs = properties.worker().effectiveLeaseDurationMs();
+        // Capture conservative monotonic start before updating PostgreSQL lease_expires_at.
+        long claimStartedNanos = System.nanoTime();
 
         int updatedRows = jobRepository.claimJob(
                 job.getId(), executionId, workerId, leaseToken, leaseDurationMs);
@@ -121,7 +123,8 @@ public class JobClaimService {
                 leaseToken,
                 leaseExpiresAt,
                 job.getTimeoutMs(),
-                job.getIdempotencyKey()
+                job.getIdempotencyKey(),
+                claimStartedNanos
         );
     }
 }

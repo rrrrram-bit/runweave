@@ -2,6 +2,7 @@ package com.runweave.worker;
 
 import com.runweave.auth.User;
 import com.runweave.auth.UserRepository;
+import com.runweave.common.config.RunWeaveProperties;
 import com.runweave.common.domain.JobPriority;
 import com.runweave.common.domain.JobStatus;
 import com.runweave.common.domain.JobType;
@@ -9,6 +10,7 @@ import com.runweave.common.domain.WorkerStatus;
 import com.runweave.common.redis.RedisKeys;
 import com.runweave.job.Job;
 import com.runweave.job.JobRepository;
+import com.runweave.job.RedisQueueService;
 import com.runweave.worker.handler.CancellationReason;
 import com.runweave.worker.handler.ExecutionControl;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +24,7 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -37,6 +40,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -66,6 +70,9 @@ class JobLeaseRenewalIntegrationTest {
     @Autowired private JobExecutionFinalizer finalizer;
     @Autowired private JobExecutionRunner runner;
     @Autowired private JobRepository jobRepository;
+    @Autowired private RedisQueueService redisQueueService;
+    @Autowired private RunWeaveProperties properties;
+    @Autowired private PlatformTransactionManager transactionManager;
     @Autowired private WorkerRepository workerRepository;
     @Autowired private UserRepository userRepository;
     @Autowired private StringRedisTemplate redisTemplate;
@@ -92,24 +99,53 @@ class JobLeaseRenewalIntegrationTest {
     }
 
     @Test
-    void immediateRenewalExtendsLeaseUsingDatabaseTimeAndMirrorsToRedis() throws InterruptedException {
+    void startRenewalDefersDbUpdateAndPeriodicRenewalExtendsLeaseUsingDatabaseTimeAndMirrorsToRedis()
+            throws InterruptedException {
         Worker worker = createWorker("renew-test-w1");
         createQueuedJob();
         ClaimedJob claim = jobClaimService.tryClaimNext(worker.getId()).orElseThrow();
 
-        // Backdate lease_expires_at slightly (still in future) so renewal visibly extends it
+        // Backdate lease_expires_at slightly (still in future) so periodic renewal visibly extends it
         jdbcTemplate.update("UPDATE jobs SET lease_expires_at = clock_timestamp() + INTERVAL '5 seconds' WHERE id = ?",
                 claim.jobId());
         Instant beforeRenew = jobRepository.findLeaseExpiresAtById(claim.jobId()).orElseThrow();
 
+        // Default renewalManager skips synchronous renewal on start and schedules at 15s interval
+        ExecutionControl deferredControl = ExecutionControl.unbounded();
+        try (var ignored = renewalManager.startRenewal(claim, deferredControl)) {
+            assertThat(deferredControl.isCancelled()).isFalse();
+            assertThat(jobRepository.findLeaseExpiresAtById(claim.jobId()).orElseThrow()).isEqualTo(beforeRenew);
+        }
+
+        // Fast-interval renewal manager extends PostgreSQL lease_expires_at periodically and mirrors to Redis
+        RunWeaveProperties shortIntervalProps = new RunWeaveProperties(
+                properties.jwt(),
+                new RunWeaveProperties.WorkerProperties(2, 250, 10_000, 30, 50, 60_000),
+                properties.scheduler(),
+                properties.retry(),
+                properties.rateLimit()
+        );
+        ScheduledThreadPoolExecutor fastScheduler = new ScheduledThreadPoolExecutor(1);
+        fastScheduler.setRemoveOnCancelPolicy(true);
+        JobLeaseRenewalManager fastManager = new JobLeaseRenewalManager(
+                jobRepository, redisQueueService, shortIntervalProps, transactionManager,
+                fastScheduler, System::nanoTime, false);
+
         ExecutionControl control = ExecutionControl.unbounded();
-        try (var handle = renewalManager.startRenewal(claim, control)) {
+        try (var handle = fastManager.startRenewal(claim, control)) {
+            Instant afterRenew = beforeRenew;
+            long dbDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!afterRenew.isAfter(beforeRenew) && System.nanoTime() < dbDeadline) {
+                afterRenew = jobRepository.findLeaseExpiresAtById(claim.jobId()).orElseThrow();
+                if (!afterRenew.isAfter(beforeRenew)) {
+                    Thread.sleep(20);
+                }
+            }
             assertThat(control.isCancelled()).isFalse();
-            Instant afterRenew = jobRepository.findLeaseExpiresAtById(claim.jobId()).orElseThrow();
             assertThat(afterRenew).isAfter(beforeRenew);
 
             Double redisScore = null;
-            long redisDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+            long redisDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
             while (redisScore == null && System.nanoTime() < redisDeadline) {
                 redisScore = redisTemplate.opsForZSet()
                         .score(RedisKeys.LEASES, claim.jobId() + ":" + claim.executionId());
@@ -119,6 +155,9 @@ class JobLeaseRenewalIntegrationTest {
             }
             assertThat(redisScore).isNotNull();
             assertThat(redisScore.longValue()).isEqualTo(afterRenew.toEpochMilli());
+        } finally {
+            fastManager.close();
+            fastScheduler.shutdownNow();
         }
     }
 
@@ -144,13 +183,36 @@ class JobLeaseRenewalIntegrationTest {
                 claim.jobId(), claim.executionId(), claim.workerId(),
                 claim.leaseEpoch(), UUID.randomUUID(), 60_000L)).isEmpty();
 
-        // Expired lease cannot be resurrected
+        // Expired lease cannot be resurrected directly or via periodic renewal
         jdbcTemplate.update("UPDATE jobs SET lease_expires_at = clock_timestamp() - INTERVAL '1 second' WHERE id = ?",
                 claim.jobId());
+        assertThat(jobRepository.renewLeaseFenced(
+                claim.jobId(), claim.executionId(), claim.workerId(),
+                claim.leaseEpoch(), claim.leaseToken(), 60_000L)).isEmpty();
+
+        RunWeaveProperties shortIntervalProps = new RunWeaveProperties(
+                properties.jwt(),
+                new RunWeaveProperties.WorkerProperties(2, 250, 10_000, 30, 50, 60_000),
+                properties.scheduler(),
+                properties.retry(),
+                properties.rateLimit()
+        );
+        ScheduledThreadPoolExecutor fastScheduler = new ScheduledThreadPoolExecutor(1);
+        fastScheduler.setRemoveOnCancelPolicy(true);
+        JobLeaseRenewalManager fastManager = new JobLeaseRenewalManager(
+                jobRepository, redisQueueService, shortIntervalProps, transactionManager,
+                fastScheduler, System::nanoTime, false);
         ExecutionControl expiredControl = ExecutionControl.unbounded();
-        try (var ignored = renewalManager.startRenewal(claim, expiredControl)) {
+        try (var ignored = fastManager.startRenewal(claim, expiredControl)) {
+            long waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!expiredControl.isCancelled() && System.nanoTime() < waitDeadline) {
+                Thread.onSpinWait();
+            }
             assertThat(expiredControl.isCancelled()).isTrue();
             assertThat(expiredControl.cancellationReason()).contains(CancellationReason.LEASE_LOST);
+        } finally {
+            fastManager.close();
+            fastScheduler.shutdownNow();
         }
 
         // Terminal COMPLETED job cannot be renewed
@@ -177,6 +239,44 @@ class JobLeaseRenewalIntegrationTest {
         assertThat(res.outcome()).isEqualTo(FinalizationOutcome.FENCED_OUT);
         assertThat(parent.isCancelled()).isFalse();
         assertThat(jobRepository.findById(claim.jobId()).orElseThrow().getStatus()).isEqualTo(JobStatus.RUNNING);
+    }
+
+    @Test
+    void runnerRejectsExternallyExpiredClaimSnapshotBeforeHandlerExecutionWithoutDbRenewal() {
+        Worker worker = createWorker("renew-test-expired-snap");
+        createQueuedJob();
+        ClaimedJob freshClaim = jobClaimService.tryClaimNext(worker.getId()).orElseThrow();
+
+        jdbcTemplate.update("UPDATE jobs SET lease_expires_at = clock_timestamp() - INTERVAL '1 second' WHERE id = ?",
+                freshClaim.jobId());
+        ClaimedJob expiredSnapshotClaim = new ClaimedJob(
+                freshClaim.jobId(),
+                freshClaim.executionId(),
+                freshClaim.workerId(),
+                freshClaim.jobType(),
+                freshClaim.payload(),
+                freshClaim.attemptNumber(),
+                freshClaim.leaseEpoch(),
+                freshClaim.leaseToken(),
+                Instant.now().minusSeconds(1),
+                freshClaim.timeoutMs(),
+                freshClaim.idempotencyKey(),
+                freshClaim.claimStartedNanos()
+        );
+
+        ExecutionControl parent = ExecutionControl.unbounded();
+        FinalizationResult res = runner.execute(expiredSnapshotClaim, parent);
+
+        assertThat(res.outcome()).isEqualTo(FinalizationOutcome.FENCED_OUT);
+        assertThat(parent.isCancelled()).isFalse();
+        assertThat(jobRepository.findById(freshClaim.jobId()).orElseThrow().getStatus()).isEqualTo(JobStatus.RUNNING);
+
+        List<String> logMessages = jdbcTemplate.queryForList(
+                "SELECT message FROM job_logs WHERE execution_id = ?",
+                String.class,
+                freshClaim.executionId());
+        assertThat(logMessages).noneMatch(msg -> msg.contains("Starting simulated data sync"));
+        assertThat(logMessages).anyMatch(msg -> msg.contains("Execution fenced out"));
     }
 
     @Test
