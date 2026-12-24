@@ -25,3 +25,7 @@ Thumbs.db
 
 # Benchmark outputs
 benchmark-results/
+
+# Python
+__pycache__/
+*.py[cod]
