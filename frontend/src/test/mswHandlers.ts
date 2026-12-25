@@ -24,6 +24,14 @@ export const ADMIN_PROFILE: UserProfileResponse = {
   createdAt: '2026-12-10T00:00:00Z',
 };
 
+export const DEMO_PROFILE: UserProfileResponse = {
+  id: '33333333-3333-3333-3333-333333333333',
+  email: 'demo@runweave.local',
+  fullName: 'Public Demo Operator',
+  role: 'DEMO',
+  createdAt: '2026-12-10T00:00:00Z',
+};
+
 export const USER_SUMMARY: UserDashboardSummary = {
   totalJobs: 12,
   jobCountsByStatus: {

@@ -1,7 +1,12 @@
 package com.runweave.scheduler;
 
 import com.runweave.auth.RefreshTokenRepository;
+import com.runweave.common.config.DemoProperties;
+import com.runweave.dlq.DeadLetterJobRepository;
+import com.runweave.job.JobExecutionRepository;
 import com.runweave.job.JobLogRepository;
+import com.runweave.job.JobRepository;
+import com.runweave.job.JobScheduleRepository;
 import com.runweave.outbox.OutboxEventRepository;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -16,7 +21,9 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.function.IntSupplier;
 
 @Service
@@ -28,11 +35,17 @@ public class RetentionCleanupService {
     public static final String CATEGORY_OUTBOX = "outbox_events";
     public static final String CATEGORY_JOB_LOGS = "job_logs";
     public static final String CATEGORY_REFRESH_TOKENS = "refresh_tokens";
+    public static final String CATEGORY_DEMO_DATA = "demo_data";
 
     private final OutboxEventRepository outboxEventRepository;
     private final JobLogRepository jobLogRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final RetentionProperties properties;
+    private final DemoProperties demoProperties;
+    private final JobRepository jobRepository;
+    private final JobExecutionRepository jobExecutionRepository;
+    private final DeadLetterJobRepository deadLetterJobRepository;
+    private final JobScheduleRepository jobScheduleRepository;
     private final TransactionTemplate requiresNewTxTemplate;
     private final MeterRegistry meterRegistry;
 
@@ -41,17 +54,38 @@ public class RetentionCleanupService {
                                    JobLogRepository jobLogRepository,
                                    RefreshTokenRepository refreshTokenRepository,
                                    RetentionProperties properties,
+                                   DemoProperties demoProperties,
+                                   JobRepository jobRepository,
+                                   JobExecutionRepository jobExecutionRepository,
+                                   DeadLetterJobRepository deadLetterJobRepository,
+                                   JobScheduleRepository jobScheduleRepository,
                                    PlatformTransactionManager transactionManager,
                                    MeterRegistry meterRegistry) {
         this.outboxEventRepository = Objects.requireNonNull(outboxEventRepository);
         this.jobLogRepository = Objects.requireNonNull(jobLogRepository);
         this.refreshTokenRepository = Objects.requireNonNull(refreshTokenRepository);
         this.properties = Objects.requireNonNull(properties);
+        this.demoProperties = demoProperties != null ? demoProperties : DemoProperties.defaults();
+        this.jobRepository = jobRepository;
+        this.jobExecutionRepository = jobExecutionRepository;
+        this.deadLetterJobRepository = deadLetterJobRepository;
+        this.jobScheduleRepository = jobScheduleRepository;
         Objects.requireNonNull(transactionManager, "transactionManager must not be null");
         TransactionTemplate template = new TransactionTemplate(transactionManager);
         template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.requiresNewTxTemplate = template;
         this.meterRegistry = Objects.requireNonNull(meterRegistry, "meterRegistry must not be null");
+    }
+
+    public RetentionCleanupService(OutboxEventRepository outboxEventRepository,
+                                   JobLogRepository jobLogRepository,
+                                   RefreshTokenRepository refreshTokenRepository,
+                                   RetentionProperties properties,
+                                   PlatformTransactionManager transactionManager,
+                                   MeterRegistry meterRegistry) {
+        this(outboxEventRepository, jobLogRepository, refreshTokenRepository,
+                properties, DemoProperties.defaults(), null, null, null, null,
+                transactionManager, meterRegistry);
     }
 
     public RetentionCleanupService(OutboxEventRepository outboxEventRepository,
@@ -95,7 +129,44 @@ public class RetentionCleanupService {
             refreshTokensDeleted = 0;
         }
 
-        return new RetentionCleanupSummary(outboxDeleted, jobLogsDeleted, refreshTokensDeleted, failedCategories);
+        int demoDataDeleted = 0;
+        if (isDemoCleanupConfigured()) {
+            Integer demoResult = executeIsolatedCategory(CATEGORY_DEMO_DATA, () ->
+                    cleanupExpiredDemoData(effectiveNow, batchSize, maxBatches));
+            if (demoResult == null) {
+                failedCategories++;
+            } else {
+                demoDataDeleted = demoResult;
+            }
+        }
+
+        return new RetentionCleanupSummary(
+                outboxDeleted, jobLogsDeleted, refreshTokensDeleted, demoDataDeleted, failedCategories);
+    }
+
+    private boolean isDemoCleanupConfigured() {
+        return jobRepository != null
+                && jobExecutionRepository != null
+                && deadLetterJobRepository != null
+                && jobScheduleRepository != null;
+    }
+
+    private int cleanupExpiredDemoData(Instant now, int batchSize, int maxBatches) {
+        Instant cutoff = now.minus(demoProperties.effectiveDataRetention());
+        int deletedJobs = deleteInBoundedBatches(batchSize, maxBatches, () -> deleteExpiredDemoJobsBatch(cutoff, batchSize));
+        int deletedSchedules = deleteInBoundedBatches(batchSize, maxBatches,
+                () -> jobScheduleRepository.deleteExpiredDemoSchedulesBatch(cutoff, batchSize));
+        return deletedJobs + deletedSchedules;
+    }
+
+    private int deleteExpiredDemoJobsBatch(Instant cutoff, int batchSize) {
+        List<UUID> jobIds = jobRepository.findExpiredTerminalDemoJobIds(cutoff, batchSize);
+        if (jobIds.isEmpty()) {
+            return 0;
+        }
+        deadLetterJobRepository.deleteByJobIdInNative(jobIds);
+        jobExecutionRepository.deleteByJobIdInNative(jobIds);
+        return jobRepository.deleteByIdInNative(jobIds);
     }
 
     private int cleanupPublishedOutbox(Instant now, int batchSize, int maxBatches) {
@@ -156,10 +227,20 @@ public class RetentionCleanupService {
             int deletedOutboxEvents,
             int deletedJobLogs,
             int deletedRefreshTokens,
+            int deletedDemoRecords,
             int failedCategories
     ) {
+        public RetentionCleanupSummary(
+                int deletedOutboxEvents,
+                int deletedJobLogs,
+                int deletedRefreshTokens,
+                int failedCategories
+        ) {
+            this(deletedOutboxEvents, deletedJobLogs, deletedRefreshTokens, 0, failedCategories);
+        }
+
         public int totalDeleted() {
-            return deletedOutboxEvents + deletedJobLogs + deletedRefreshTokens;
+            return deletedOutboxEvents + deletedJobLogs + deletedRefreshTokens + deletedDemoRecords;
         }
     }
 }

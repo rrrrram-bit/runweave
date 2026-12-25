@@ -1,6 +1,7 @@
 package com.runweave.job;
 
 import com.runweave.auth.AuthenticatedUser;
+import com.runweave.common.config.DemoProperties;
 import com.runweave.common.config.RunWeaveProperties;
 import com.runweave.common.exception.BadRequestException;
 import com.runweave.common.security.RateLimiterService;
@@ -24,13 +25,16 @@ public class ScheduleController {
     private final ScheduleService scheduleService;
     private final RateLimiterService rateLimiterService;
     private final RunWeaveProperties properties;
+    private final DemoProperties demoProperties;
 
     public ScheduleController(ScheduleService scheduleService,
                               RateLimiterService rateLimiterService,
-                              RunWeaveProperties properties) {
+                              RunWeaveProperties properties,
+                              DemoProperties demoProperties) {
         this.scheduleService = scheduleService;
         this.rateLimiterService = rateLimiterService;
         this.properties = properties;
+        this.demoProperties = demoProperties;
     }
 
     @PostMapping
@@ -38,11 +42,19 @@ public class ScheduleController {
     public ScheduleDtos.ScheduleResponse createSchedule(
             @AuthenticationPrincipal AuthenticatedUser user,
             @Valid @RequestBody ScheduleDtos.CreateScheduleRequest request) {
-        rateLimiterService.checkUserLimit(
-                "schedule_create",
-                properties.rateLimit().effectiveScheduleCreate(),
-                user.id().toString()
-        );
+        if (user.isDemo()) {
+            rateLimiterService.checkUserLimit(
+                    "demo_schedule_create",
+                    demoProperties.effectiveScheduleCreateLimit(),
+                    user.id().toString()
+            );
+        } else {
+            rateLimiterService.checkUserLimit(
+                    "schedule_create",
+                    properties.rateLimit().effectiveScheduleCreate(),
+                    user.id().toString()
+            );
+        }
         return scheduleService.createSchedule(user, request);
     }
 

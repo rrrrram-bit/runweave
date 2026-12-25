@@ -53,7 +53,9 @@ export function TopBar({ onOpenMobileMenu }: TopBarProps) {
             className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider ${
               user.role === 'ADMIN'
                 ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                : 'border-border-subtle bg-canvas text-text-secondary'
+                : user.role === 'DEMO'
+                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                  : 'border-border-subtle bg-canvas text-text-secondary'
             }`}
           >
             {user.role}

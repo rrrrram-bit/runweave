@@ -11,4 +11,8 @@ public record AuthenticatedUser(
     public boolean isAdmin() {
         return role == Role.ADMIN;
     }
+
+    public boolean isDemo() {
+        return role == Role.DEMO;
+    }
 }

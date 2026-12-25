@@ -394,4 +394,21 @@ public interface JobRepository extends JpaRepository<Job, UUID> {
               AND lease_expires_at IS NULL
             """, nativeQuery = true)
     int markReplayedFromDlq(@Param("jobId") UUID jobId);
+
+    @Query(value = """
+            SELECT j.id FROM jobs j
+            JOIN users u ON u.id = j.created_by
+            WHERE u.role = 'DEMO'
+              AND j.status IN ('COMPLETED', 'DEAD_LETTER', 'CANCELLED')
+              AND j.active_execution_id IS NULL
+              AND j.updated_at < :cutoff
+              AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.job_id = j.id)
+            ORDER BY j.updated_at ASC, j.id ASC
+            LIMIT :batchSize
+            """, nativeQuery = true)
+    List<UUID> findExpiredTerminalDemoJobIds(@Param("cutoff") Instant cutoff, @Param("batchSize") int batchSize);
+
+    @Modifying
+    @Query(value = "DELETE FROM jobs WHERE id IN (:jobIds)", nativeQuery = true)
+    int deleteByIdInNative(@Param("jobIds") List<UUID> jobIds);
 }

@@ -16,7 +16,7 @@ import type {
 } from '../api/types';
 import { AuthProvider } from '../auth/AuthContext';
 import { ToastProvider } from '../components/ui';
-import { ADMIN_PROFILE, server, USER_PROFILE } from './mswHandlers';
+import { ADMIN_PROFILE, DEMO_PROFILE, server, USER_PROFILE } from './mswHandlers';
 
 function renderAuthenticated(profile: UserProfileResponse, initialEntries: string[]) {
   window.sessionStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, 'refresh-valid');
@@ -431,5 +431,41 @@ describe('Authenticated Playground (/app/playground) and Admin Pages', () => {
     await user.click(await screen.findByRole('link', { name: 'Workers' }));
     expect(await screen.findByRole('heading', { name: 'Workers' })).toBeInTheDocument();
     expect(screen.queryByText('403 FORBIDDEN')).not.toBeInTheDocument();
+  });
+
+  it('renders DEMO badge, hides HTTP_WEBHOOK, and enforces demo defaults for DEMO accounts', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get('/api/v1/jobs', () =>
+        HttpResponse.json({
+          content: [],
+          number: 0,
+          size: 20,
+          totalElements: 0,
+          totalPages: 0,
+          first: true,
+          last: true,
+          empty: true,
+        }),
+      ),
+    );
+
+    renderAuthenticated(DEMO_PROFILE, ['/jobs']);
+
+    expect(await screen.findByTestId('topbar-role-badge')).toHaveTextContent('DEMO');
+
+    await user.click(await screen.findByRole('button', { name: /create job/i }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent(/demo mode active/i);
+
+    const jobTypeSelect = dialog.querySelector('select') as HTMLSelectElement;
+    expect(jobTypeSelect).toBeTruthy();
+    const options = Array.from(jobTypeSelect.options).map((o) => o.value);
+    expect(options).toContain('DATA_SYNC');
+    expect(options).toContain('REPORT_GENERATION');
+    expect(options).not.toContain('HTTP_WEBHOOK');
+
+    expect((dialog.querySelector('input[name="maxRetries"]') as HTMLInputElement).value).toBe('2');
+    expect((dialog.querySelector('input[name="timeoutMs"]') as HTMLInputElement).value).toBe('60000');
   });
 });

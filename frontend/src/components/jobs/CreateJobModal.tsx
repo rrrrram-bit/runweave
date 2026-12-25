@@ -1,8 +1,9 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ApiProblemError } from '../../api/client';
 import { createJob, jobKeys } from '../../api/jobs';
 import type { CreateJobRequest, JobPriority, JobType } from '../../api/types';
+import { useAuth } from '../../auth/AuthContext';
 import { Button, ErrorBanner, FormField, JsonPayloadEditor, Modal, useToast } from '../ui';
 import { ReportFormatField } from './ReportFormatField';
 import {
@@ -35,6 +36,11 @@ export interface CreateJobModalProps {
 }
 
 export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
+  const { user } = useAuth();
+  const isDemo = user?.role === 'DEMO';
+  const defaultRetries = isDemo ? '2' : '3';
+  const defaultTimeout = isDemo ? '60000' : '300000';
+
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
 
@@ -48,10 +54,10 @@ export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
   const [priority, setPriority] = useState<JobPriority>('NORMAL');
   const [scheduleType, setScheduleType] = useState<CreateScheduleChoice>('IMMEDIATE');
   const [scheduledAtLocal, setScheduledAtLocal] = useState('');
-  const [maxRetries, setMaxRetries] = useState('3');
+  const [maxRetries, setMaxRetries] = useState(defaultRetries);
   const [initialBackoffMs, setInitialBackoffMs] = useState('5000');
   const [backoffMultiplier, setBackoffMultiplier] = useState('2.0');
-  const [timeoutMs, setTimeoutMs] = useState('300000');
+  const [timeoutMs, setTimeoutMs] = useState(defaultTimeout);
   const [payload, setPayload] = useState<Record<string, unknown>>(
     () => PAYLOAD_TEMPLATES.DATA_SYNC,
   );
@@ -65,16 +71,16 @@ export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
 
   const idempotencyRef = useRef<{ key: string; fingerprint: string } | null>(null);
 
-  const resetForm = () => {
+  const resetForm = useCallback(() => {
     setName('');
     setJobType('DATA_SYNC');
     setPriority('NORMAL');
     setScheduleType('IMMEDIATE');
     setScheduledAtLocal('');
-    setMaxRetries('3');
+    setMaxRetries(defaultRetries);
     setInitialBackoffMs('5000');
     setBackoffMultiplier('2.0');
-    setTimeoutMs('300000');
+    setTimeoutMs(defaultTimeout);
     setPayload(PAYLOAD_TEMPLATES.DATA_SYNC);
     setPayloadDirty(false);
     setPayloadValidationError(null);
@@ -83,13 +89,13 @@ export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
     setFieldErrors({});
     setTopError(null);
     idempotencyRef.current = null;
-  };
+  }, [defaultRetries, defaultTimeout]);
 
   useEffect(() => {
     if (!open) {
       resetForm();
     }
-  }, [open]);
+  }, [open, resetForm]);
 
   const mutation = useMutation({
     mutationFn: ({
@@ -291,6 +297,12 @@ export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
       }
     >
       <form id="create-job-form" onSubmit={handleSubmit} className="space-y-3" noValidate>
+        {isDemo && (
+          <div className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            Demo mode active: outbound webhooks and admin operations are disabled; jobs are capped
+            (15/min, timeout ≤ 60s, maxRetries ≤ 2, DATA_SYNC ≤ 1,000 records, 1h retention).
+          </div>
+        )}
         {topError !== null && <ErrorBanner error={topError} />}
 
         <FormField
@@ -317,7 +329,7 @@ export function CreateJobModal({ open, onClose }: CreateJobModalProps) {
             >
               <option value="DATA_SYNC">DATA_SYNC</option>
               <option value="REPORT_GENERATION">REPORT_GENERATION</option>
-              <option value="HTTP_WEBHOOK">HTTP_WEBHOOK</option>
+              {!isDemo && <option value="HTTP_WEBHOOK">HTTP_WEBHOOK</option>}
             </select>
           </div>
 

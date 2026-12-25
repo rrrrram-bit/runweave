@@ -1,8 +1,9 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useCallback, useEffect, useId, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ApiProblemError } from '../api/client';
 import { createSchedule, scheduleKeys } from '../api/schedules';
 import type { CreateScheduleRequest, JobPriority, MisfirePolicy } from '../api/types';
+import { useAuth } from '../auth/AuthContext';
 import { Button, ErrorBanner, FormField, Modal, useToast } from '../components/ui';
 import { ReportFormatField } from '../components/jobs/ReportFormatField';
 import {
@@ -49,6 +50,11 @@ export interface CreateScheduleModalProps {
 }
 
 export function CreateScheduleModal({ open, onClose }: CreateScheduleModalProps) {
+  const { user } = useAuth();
+  const isDemo = user?.role === 'DEMO';
+  const defaultRetries = isDemo ? '2' : '3';
+  const defaultTimeout = isDemo ? '60000' : '300000';
+
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
 
@@ -63,38 +69,38 @@ export function CreateScheduleModal({ open, onClose }: CreateScheduleModalProps)
   const [cronExpression, setCronExpression] = useState('0 */5 * * * *');
   const [timezone, setTimezone] = useState('UTC');
   const [misfirePolicy, setMisfirePolicy] = useState<MisfirePolicy>('FIRE_ONCE');
-  const [maxRetries, setMaxRetries] = useState('3');
+  const [maxRetries, setMaxRetries] = useState(defaultRetries);
   const [initialBackoffMs, setInitialBackoffMs] = useState('5000');
   const [backoffMultiplier, setBackoffMultiplier] = useState('2.0');
-  const [timeoutMs, setTimeoutMs] = useState('300000');
+  const [timeoutMs, setTimeoutMs] = useState(defaultTimeout);
   const [payloadText, setPayloadText] = useState(PAYLOAD_TEMPLATES.DATA_SYNC);
   const [payloadDirty, setPayloadDirty] = useState(false);
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [topError, setTopError] = useState<unknown>(null);
 
-  const resetForm = () => {
+  const resetForm = useCallback(() => {
     setName('');
     setJobType('DATA_SYNC');
     setPriority('NORMAL');
     setCronExpression('0 */5 * * * *');
     setTimezone('UTC');
     setMisfirePolicy('FIRE_ONCE');
-    setMaxRetries('3');
+    setMaxRetries(defaultRetries);
     setInitialBackoffMs('5000');
     setBackoffMultiplier('2.0');
-    setTimeoutMs('300000');
+    setTimeoutMs(defaultTimeout);
     setPayloadText(PAYLOAD_TEMPLATES.DATA_SYNC);
     setPayloadDirty(false);
     setFieldErrors({});
     setTopError(null);
-  };
+  }, [defaultRetries, defaultTimeout]);
 
   useEffect(() => {
     if (!open) {
       resetForm();
     }
-  }, [open]);
+  }, [open, resetForm]);
 
   const mutation = useMutation({
     mutationFn: (request: CreateScheduleRequest) => createSchedule(request),
@@ -291,6 +297,12 @@ export function CreateScheduleModal({ open, onClose }: CreateScheduleModalProps)
       }
     >
       <form id="create-schedule-form" onSubmit={handleSubmit} className="space-y-3" noValidate>
+        {isDemo && (
+          <div className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            Demo mode active: max 3 active schedules, minimum interval 60s, timeout ≤ 60s,
+            maxRetries ≤ 2, and automatic 1h data cleanup.
+          </div>
+        )}
         {topError !== null && <ErrorBanner error={topError} />}
 
         <FormField

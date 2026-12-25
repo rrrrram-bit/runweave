@@ -1,6 +1,7 @@
 package com.runweave.job;
 
 import com.runweave.auth.AuthenticatedUser;
+import com.runweave.common.config.DemoProperties;
 import com.runweave.common.config.RunWeaveProperties;
 import com.runweave.common.domain.JobPriority;
 import com.runweave.common.domain.JobStatus;
@@ -31,13 +32,16 @@ public class JobController {
     private final JobService jobService;
     private final RateLimiterService rateLimiterService;
     private final RunWeaveProperties properties;
+    private final DemoProperties demoProperties;
 
     public JobController(JobService jobService,
                          RateLimiterService rateLimiterService,
-                         RunWeaveProperties properties) {
+                         RunWeaveProperties properties,
+                         DemoProperties demoProperties) {
         this.jobService = jobService;
         this.rateLimiterService = rateLimiterService;
         this.properties = properties;
+        this.demoProperties = demoProperties;
     }
 
     @PostMapping("/jobs")
@@ -45,7 +49,13 @@ public class JobController {
             @AuthenticationPrincipal AuthenticatedUser user,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody JobDtos.CreateJobRequest request) {
-        rateLimiterService.checkUserLimit("job_create", properties.rateLimit().jobCreate(), user.id().toString());
+        if (user.isDemo()) {
+            rateLimiterService.checkUserLimit(
+                    "demo_job_create", demoProperties.effectiveJobCreateLimit(), user.id().toString());
+        } else {
+            rateLimiterService.checkUserLimit(
+                    "job_create", properties.rateLimit().jobCreate(), user.id().toString());
+        }
         JobService.CreateJobResult result;
         try {
             result = jobService.createJob(user, request, idempotencyKey);

@@ -49,6 +49,15 @@ public class StagedArtifactCleanupScheduler {
         }
 
         try {
+            int expiredDemoReady = artifactService.cleanupExpiredDemoReadyArtifacts();
+            if (expiredDemoReady > 0) {
+                log.info("Cleaned up {} expired demo READY artifact(s)", expiredDemoReady);
+            }
+        } catch (Exception ex) {
+            log.warn("Expired demo READY artifact cleanup failed: {}", ex.getMessage());
+        }
+
+        try {
             int orphans = artifactService.cleanupOrphanFiles();
             if (orphans > 0) {
                 log.info("Cleaned up {} orphan artifact file(s)", orphans);

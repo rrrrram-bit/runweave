@@ -48,6 +48,7 @@ const PAYLOAD_TEMPLATES: Record<PlaygroundJobType, Record<string, unknown>> = {
 export function AppPlaygroundPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
+  const isDemo = user?.role === 'DEMO';
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
 
@@ -58,8 +59,8 @@ export function AppPlaygroundPage() {
   const [name, setName] = useState('playground-sync-job');
   const [jobType, setJobType] = useState<PlaygroundJobType>('DATA_SYNC');
   const [priority, setPriority] = useState<JobPriority>('HIGH');
-  const [maxRetries, setMaxRetries] = useState('3');
-  const [timeoutMs, setTimeoutMs] = useState('300000');
+  const [maxRetries, setMaxRetries] = useState(isDemo ? '2' : '3');
+  const [timeoutMs, setTimeoutMs] = useState(isDemo ? '60000' : '300000');
   const [payload, setPayload] = useState<Record<string, unknown>>(
     () => PAYLOAD_TEMPLATES.DATA_SYNC,
   );

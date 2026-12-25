@@ -1,6 +1,7 @@
 package com.runweave.artifact;
 
 import com.runweave.auth.AuthenticatedUser;
+import com.runweave.common.config.DemoProperties;
 import com.runweave.common.domain.ArtifactStatus;
 import com.runweave.common.domain.ExecutionStatus;
 import com.runweave.common.domain.JobStatus;
@@ -76,6 +77,8 @@ public class ArtifactService {
     private final ArtifactStorageProperties storageProperties;
     private final TransactionOperations txOperations;
     private final DataSource dataSource;
+    @Autowired(required = false)
+    private DemoProperties demoProperties;
 
     @Autowired
     public ArtifactService(ArtifactRepository artifactRepository,
@@ -253,18 +256,34 @@ public class ArtifactService {
     }
 
     public int cleanupExpiredReadyArtifacts(Instant cutoff, int batchSize) {
+        return cleanupReadyArtifactsInternal(cutoff, batchSize, false);
+    }
+
+    public int cleanupExpiredDemoReadyArtifacts() {
+        DemoProperties effective = demoProperties != null ? demoProperties : DemoProperties.defaults();
+        Instant cutoff = Instant.now().minus(effective.effectiveArtifactReadyRetention());
+        return cleanupExpiredDemoReadyArtifacts(cutoff, storageProperties.effectiveCleanupBatchSize());
+    }
+
+    public int cleanupExpiredDemoReadyArtifacts(Instant cutoff, int batchSize) {
+        return cleanupReadyArtifactsInternal(cutoff, batchSize, true);
+    }
+
+    private int cleanupReadyArtifactsInternal(Instant cutoff, int batchSize, boolean demoOnly) {
         Objects.requireNonNull(cutoff, "cutoff must not be null");
         if (batchSize < 1) {
             throw new IllegalArgumentException("batchSize must be at least 1");
         }
 
-        List<Artifact> candidates = artifactRepository.findExpiredReadyArtifacts(cutoff, batchSize);
+        List<Artifact> candidates = demoOnly
+                ? artifactRepository.findExpiredDemoReadyArtifacts(cutoff, batchSize)
+                : artifactRepository.findExpiredReadyArtifacts(cutoff, batchSize);
         return executeTwoPhaseCleanup(
                 candidates,
                 ArtifactStatus.READY,
                 execution -> execution.getStatus() != ExecutionStatus.RUNNING,
                 id -> artifactRepository.claimReadyAsDeleting(id, cutoff),
-                "expired READY");
+                demoOnly ? "expired demo READY" : "expired READY");
     }
 
     public int recoverDeletingArtifacts() {

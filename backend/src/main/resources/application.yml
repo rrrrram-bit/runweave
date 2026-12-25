@@ -111,6 +111,27 @@ runweave:
       window-seconds: 60
   cors:
     allowed-origin-patterns: ${RUNWEAVE_CORS_ALLOWED_ORIGIN_PATTERNS:http://localhost:*,http://127.0.0.1:*}
+  demo:
+    enabled: ${RUNWEAVE_DEMO_ENABLED:false}
+    account-email: ${RUNWEAVE_DEMO_EMAIL:demo@runweave.local}
+    account-password: ${RUNWEAVE_DEMO_PASSWORD:}
+    account-full-name: ${RUNWEAVE_DEMO_FULL_NAME:Public Demo Operator}
+    job-create-max-requests: ${RUNWEAVE_DEMO_JOB_CREATE_MAX_REQUESTS:15}
+    job-create-window-seconds: ${RUNWEAVE_DEMO_JOB_CREATE_WINDOW_SECONDS:60}
+    schedule-create-max-requests: ${RUNWEAVE_DEMO_SCHEDULE_CREATE_MAX_REQUESTS:5}
+    schedule-create-window-seconds: ${RUNWEAVE_DEMO_SCHEDULE_CREATE_WINDOW_SECONDS:60}
+    max-active-schedules: ${RUNWEAVE_DEMO_MAX_ACTIVE_SCHEDULES:3}
+    max-schedule-delay-seconds: ${RUNWEAVE_DEMO_MAX_SCHEDULE_DELAY_SECONDS:3600}
+    max-timeout-ms: ${RUNWEAVE_DEMO_MAX_TIMEOUT_MS:60000}
+    max-retries: ${RUNWEAVE_DEMO_MAX_RETRIES:2}
+    max-data-sync-records: ${RUNWEAVE_DEMO_MAX_DATA_SYNC_RECORDS:1000}
+    max-step-delay-ms: ${RUNWEAVE_DEMO_MAX_STEP_DELAY_MS:500}
+    max-report-sections: ${RUNWEAVE_DEMO_MAX_REPORT_SECTIONS:10}
+    max-report-table-rows: ${RUNWEAVE_DEMO_MAX_REPORT_TABLE_ROWS:100}
+    max-report-text-chars: ${RUNWEAVE_DEMO_MAX_REPORT_TEXT_CHARS:25000}
+    max-payload-bytes: ${RUNWEAVE_DEMO_MAX_PAYLOAD_BYTES:32768}
+    data-retention: ${RUNWEAVE_DEMO_DATA_RETENTION:PT1H}
+    artifact-ready-retention: ${RUNWEAVE_DEMO_ARTIFACT_RETENTION:PT1H}
 
 management:
   endpoints:

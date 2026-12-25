@@ -1,6 +1,6 @@
 // Backend-verified TypeScript contracts matching RunWeave Java DTOs & Enums
 
-export type Role = 'USER' | 'ADMIN';
+export type Role = 'USER' | 'ADMIN' | 'DEMO';
 
 export type JobType = 'HTTP_WEBHOOK' | 'DATA_SYNC' | 'REPORT_GENERATION';
 
@@ -33,7 +33,7 @@ export type WorkerStatus = 'ACTIVE' | 'DRAINING' | 'OFFLINE';
 
 export type OutboxStatus = 'PENDING' | 'PROCESSING' | 'PUBLISHED' | 'FAILED';
 
-export type ArtifactStatus = 'STAGED' | 'READY';
+export type ArtifactStatus = 'STAGED' | 'READY' | 'DELETING';
 
 export interface ArtifactResponse {
   id: string;

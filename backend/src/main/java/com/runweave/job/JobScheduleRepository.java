@@ -3,6 +3,7 @@ package com.runweave.job;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -31,4 +32,19 @@ public interface JobScheduleRepository extends JpaRepository<JobSchedule, UUID> 
             """, nativeQuery = true)
     List<JobSchedule> findDueSchedulesForUpdate(@Param("now") Instant now,
                                                 @Param("batchSize") int batchSize);
+
+    @Modifying
+    @Query(value = """
+            DELETE FROM job_schedules
+            WHERE id IN (
+                SELECT s.id FROM job_schedules s
+                JOIN users u ON u.id = s.created_by
+                WHERE u.role = 'DEMO'
+                  AND s.updated_at < :cutoff
+                  AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.schedule_id = s.id)
+                ORDER BY s.updated_at ASC, s.id ASC
+                LIMIT :batchSize
+            )
+            """, nativeQuery = true)
+    int deleteExpiredDemoSchedulesBatch(@Param("cutoff") Instant cutoff, @Param("batchSize") int batchSize);
 }

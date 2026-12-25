@@ -3,6 +3,7 @@ package com.runweave.dlq;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -34,4 +35,8 @@ public interface DeadLetterJobRepository extends JpaRepository<DeadLetterJob, UU
         RETURNING reprocessed_at
         """, nativeQuery = true)
     Optional<Instant> markReprocessed(@Param("dlqId") UUID dlqId, @Param("adminId") UUID adminId);
+
+    @Modifying
+    @Query(value = "DELETE FROM dead_letter_jobs WHERE job_id IN (:jobIds)", nativeQuery = true)
+    int deleteByJobIdInNative(@Param("jobIds") List<UUID> jobIds);
 }

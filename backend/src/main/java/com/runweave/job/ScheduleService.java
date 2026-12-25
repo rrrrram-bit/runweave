@@ -36,20 +36,32 @@ public class ScheduleService {
     private final JobScheduleRepository scheduleRepository;
     private final SsrfValidator ssrfValidator;
     private final ObjectMapper objectMapper;
+    private final DemoPolicyEnforcer demoPolicyEnforcer;
 
     public ScheduleService(JobScheduleRepository scheduleRepository, SsrfValidator ssrfValidator) {
-        this(scheduleRepository, ssrfValidator, new ObjectMapper());
+        this(scheduleRepository, ssrfValidator, new ObjectMapper(), DemoPolicyEnforcer.defaults());
+    }
+
+    public ScheduleService(
+            JobScheduleRepository scheduleRepository,
+            SsrfValidator ssrfValidator,
+            ObjectMapper objectMapper
+    ) {
+        this(scheduleRepository, ssrfValidator, objectMapper, DemoPolicyEnforcer.defaults());
     }
 
     @Autowired
     public ScheduleService(
             JobScheduleRepository scheduleRepository,
             SsrfValidator ssrfValidator,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            DemoPolicyEnforcer demoPolicyEnforcer
     ) {
         this.scheduleRepository = scheduleRepository;
         this.ssrfValidator = ssrfValidator;
         this.objectMapper = objectMapper;
+        this.demoPolicyEnforcer = java.util.Objects.requireNonNull(
+                demoPolicyEnforcer, "demoPolicyEnforcer must not be null");
     }
 
     @Transactional
@@ -63,6 +75,18 @@ public class ScheduleService {
 
         Map<String, Object> validatedPayload = JobPayloadSupport.validateSubmissionPayload(req.payload(), objectMapper);
         JobPayloadSupport.validateJobTypePayload(req.jobType(), validatedPayload, ssrfValidator);
+        long activeCount = user.isDemo() ? scheduleRepository.countByCreatedByAndActiveTrue(user.id()) : 0L;
+        DemoPolicyEnforcer.EffectiveExecutionCaps executionCaps = demoPolicyEnforcer.enforceScheduleCreatePolicy(
+                user,
+                req.jobType(),
+                cron,
+                zone,
+                req.timeoutMs(),
+                req.maxRetries(),
+                validatedPayload,
+                objectMapper,
+                activeCount
+        );
 
         ZonedDateTime next = cron.next(ZonedDateTime.now(zone));
         if (next == null) {
@@ -77,10 +101,10 @@ public class ScheduleService {
         schedule.setCronExpression(req.cronExpression().trim());
         schedule.setTimezone(zone.getId());
         schedule.setMisfirePolicy(req.misfirePolicy() != null ? req.misfirePolicy() : MisfirePolicy.FIRE_ONCE);
-        schedule.setMaxRetries(req.maxRetries() != null ? req.maxRetries() : 3);
+        schedule.setMaxRetries(executionCaps.maxRetries());
         schedule.setInitialBackoffMs(req.initialBackoffMs() != null ? req.initialBackoffMs() : 5000L);
         schedule.setBackoffMultiplier(req.backoffMultiplier() != null ? req.backoffMultiplier() : 2.0);
-        schedule.setTimeoutMs(req.timeoutMs() != null ? req.timeoutMs() : 300_000L);
+        schedule.setTimeoutMs(executionCaps.timeoutMs());
         schedule.setPayload(new LinkedHashMap<>(validatedPayload));
         schedule.setActive(true);
         schedule.setNextRunAt(next.toInstant());
@@ -131,6 +155,10 @@ public class ScheduleService {
         JobSchedule schedule = getOwnedSchedule(user, scheduleId);
         CronExpression cron = parseCron(schedule.getCronExpression());
         ZoneId zone = parseZone(schedule.getTimezone());
+        if (user.isDemo() && !schedule.isActive()) {
+            long activeCount = scheduleRepository.countByCreatedByAndActiveTrue(user.id());
+            demoPolicyEnforcer.enforceScheduleResumePolicy(user, cron, zone, activeCount);
+        }
         ZonedDateTime next = cron.next(ZonedDateTime.now(zone));
         if (next == null) {
             throw new BadRequestException("Cron expression has no future occurrences");

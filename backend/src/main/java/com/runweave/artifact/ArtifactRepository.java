@@ -78,6 +78,23 @@ public interface ArtifactRepository extends JpaRepository<Artifact, UUID> {
     List<Artifact> findExpiredReadyArtifacts(@Param("cutoff") Instant cutoff,
                                              @Param("batchSize") int batchSize);
 
+    @Query(value = """
+            SELECT a.* FROM artifacts a
+            JOIN jobs j ON j.id = a.job_id
+            JOIN users u ON u.id = j.created_by
+            JOIN job_executions e ON e.id = a.execution_id AND e.job_id = a.job_id
+            WHERE u.role = 'DEMO'
+              AND a.status = 'READY'
+              AND a.created_at < :cutoff
+              AND j.status <> 'RUNNING'
+              AND j.active_execution_id IS DISTINCT FROM a.execution_id
+              AND e.status <> 'RUNNING'
+            ORDER BY a.created_at ASC, a.id ASC
+            LIMIT :batchSize
+            """, nativeQuery = true)
+    List<Artifact> findExpiredDemoReadyArtifacts(@Param("cutoff") Instant cutoff,
+                                                 @Param("batchSize") int batchSize);
+
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query(value = """
             UPDATE artifacts

@@ -65,4 +65,8 @@ public interface JobExecutionRepository extends JpaRepository<JobExecution, UUID
                                      @Param("leaseToken") UUID leaseToken,
                                      @Param("terminalStatus") String terminalStatus,
                                      @Param("errorMessage") String errorMessage);
+
+    @Modifying
+    @Query(value = "DELETE FROM job_executions WHERE job_id IN (:jobIds)", nativeQuery = true)
+    int deleteByJobIdInNative(@Param("jobIds") List<UUID> jobIds);
 }

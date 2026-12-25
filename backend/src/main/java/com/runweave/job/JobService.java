@@ -39,6 +39,7 @@ public class JobService {
     private final OutboxPublisher outboxPublisher;
     private final SsrfValidator ssrfValidator;
     private final ObjectMapper canonicalMapper;
+    private final DemoPolicyEnforcer demoPolicyEnforcer;
 
     public JobService(JobRepository jobRepository,
                       JobExecutionRepository executionRepository,
@@ -46,12 +47,25 @@ public class JobService {
                       OutboxPublisher outboxPublisher,
                       SsrfValidator ssrfValidator,
                       ObjectMapper objectMapper) {
+        this(jobRepository, executionRepository, logRepository, outboxPublisher,
+                ssrfValidator, objectMapper, DemoPolicyEnforcer.defaults());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public JobService(JobRepository jobRepository,
+                      JobExecutionRepository executionRepository,
+                      JobLogRepository logRepository,
+                      OutboxPublisher outboxPublisher,
+                      SsrfValidator ssrfValidator,
+                      ObjectMapper objectMapper,
+                      DemoPolicyEnforcer demoPolicyEnforcer) {
         this.jobRepository = jobRepository;
         this.executionRepository = executionRepository;
         this.logRepository = logRepository;
         this.outboxPublisher = outboxPublisher;
         this.ssrfValidator = ssrfValidator;
         this.canonicalMapper = objectMapper.copy().configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
+        this.demoPolicyEnforcer = Objects.requireNonNull(demoPolicyEnforcer, "demoPolicyEnforcer must not be null");
     }
 
     public record CreateJobResult(JobDtos.JobResponse job, boolean created) {}
@@ -67,8 +81,8 @@ public class JobService {
         if (req.name().indexOf('\0') >= 0) {
             throw new BadRequestException("Job name must not contain null bytes");
         }
+        Instant now = Instant.now();
         if (scheduleType == ScheduleType.DELAYED) {
-            Instant now = Instant.now();
             if (req.scheduledAt() == null || !req.scheduledAt().isAfter(now)) {
                 throw new BadRequestException("scheduledAt must be in the future for DELAYED jobs");
             }
@@ -79,6 +93,17 @@ public class JobService {
 
         Map<String, Object> validatedPayload = JobPayloadSupport.validateSubmissionPayload(req.payload(), canonicalMapper);
         JobPayloadSupport.validateJobTypePayload(req.jobType(), validatedPayload, ssrfValidator);
+        DemoPolicyEnforcer.EffectiveExecutionCaps executionCaps = demoPolicyEnforcer.enforceJobPolicy(
+                user,
+                req.jobType(),
+                scheduleType,
+                req.scheduledAt(),
+                req.timeoutMs(),
+                req.maxRetries(),
+                validatedPayload,
+                canonicalMapper,
+                now
+        );
 
         String normalizedKey = (idempotencyKey != null && !idempotencyKey.isBlank()) ? idempotencyKey.trim() : null;
         if (normalizedKey != null && normalizedKey.indexOf('\0') >= 0) {
@@ -108,10 +133,10 @@ public class JobService {
         job.setPriority(priority);
         job.setScheduleType(scheduleType);
         job.setScheduledAt(req.scheduledAt());
-        job.setMaxRetries(req.maxRetries() != null ? req.maxRetries() : 3);
+        job.setMaxRetries(executionCaps.maxRetries());
         job.setInitialBackoffMs(req.initialBackoffMs() != null ? req.initialBackoffMs() : 5000L);
         job.setBackoffMultiplier(req.backoffMultiplier() != null ? req.backoffMultiplier() : 2.0);
-        job.setTimeoutMs(req.timeoutMs() != null ? req.timeoutMs() : 300_000L);
+        job.setTimeoutMs(executionCaps.timeoutMs());
         job.setPayload(new LinkedHashMap<>(validatedPayload));
         job.setIdempotencyKey(normalizedKey);
         job.setIdempotencyRequestHash(requestHash);

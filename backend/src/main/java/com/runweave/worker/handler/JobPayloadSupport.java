@@ -34,6 +34,11 @@ public final class JobPayloadSupport {
     }
 
     public static Map<String, Object> validateSubmissionPayload(Map<String, Object> payload, ObjectMapper mapper) {
+        return validateSubmissionPayload(payload, mapper, MAX_PAYLOAD_BYTES);
+    }
+
+    public static Map<String, Object> validateSubmissionPayload(
+            Map<String, Object> payload, ObjectMapper mapper, int maxBytes) {
         if (payload == null || payload.isEmpty()) {
             return Map.of();
         }
@@ -46,13 +51,13 @@ public final class JobPayloadSupport {
         }
 
         if (mapper != null) {
-            BoundedByteCounter counter = new BoundedByteCounter(MAX_PAYLOAD_BYTES);
+            BoundedByteCounter counter = new BoundedByteCounter(maxBytes);
             try {
                 mapper.writeValue(counter, frozen);
             } catch (PayloadSizeExceededException ex) {
                 throw new BadRequestException(
                         "invalid-payload",
-                        "Payload exceeds maximum allowed size of " + MAX_PAYLOAD_BYTES + " bytes"
+                        "Payload exceeds maximum allowed size of " + maxBytes + " bytes"
                 );
             } catch (IOException ex) {
                 throw new BadRequestException("invalid-payload", "Payload could not be serialized cleanly");
