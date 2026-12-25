@@ -11,6 +11,8 @@ import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.validation.annotation.Validated;
 
+import java.util.List;
+
 @Validated
 @ConfigurationProperties(prefix = "runweave")
 public record RunWeaveProperties(
@@ -149,10 +151,21 @@ public record RunWeaveProperties(
             @Valid @NotNull LimitPolicy login,
             @Valid @NotNull LimitPolicy refresh,
             @Valid @NotNull LimitPolicy jobCreate,
-            @Valid @DefaultValue LimitPolicy scheduleCreate
+            @Valid @DefaultValue LimitPolicy scheduleCreate,
+            @DefaultValue List<String> trustedProxyCidrs
     ) {
+        public static final List<String> DEFAULT_TRUSTED_PROXY_CIDRS = List.of(
+                "127.0.0.0/8",
+                "10.0.0.0/8",
+                "172.16.0.0/12",
+                "192.168.0.0/16",
+                "::1/128",
+                "fc00::/7"
+        );
+
         @ConstructorBinding
         public RateLimitProperties {
+            trustedProxyCidrs = trustedProxyCidrs != null ? List.copyOf(trustedProxyCidrs) : null;
         }
 
         public RateLimitProperties(
@@ -162,11 +175,26 @@ public record RunWeaveProperties(
                 LimitPolicy refresh,
                 LimitPolicy jobCreate
         ) {
-            this(trustForwardedHeaders, register, login, refresh, jobCreate, new LimitPolicy(30, 60));
+            this(trustForwardedHeaders, register, login, refresh, jobCreate, new LimitPolicy(30, 60), null);
+        }
+
+        public RateLimitProperties(
+                boolean trustForwardedHeaders,
+                LimitPolicy register,
+                LimitPolicy login,
+                LimitPolicy refresh,
+                LimitPolicy jobCreate,
+                LimitPolicy scheduleCreate
+        ) {
+            this(trustForwardedHeaders, register, login, refresh, jobCreate, scheduleCreate, null);
         }
 
         public LimitPolicy effectiveScheduleCreate() {
             return scheduleCreate != null ? scheduleCreate : new LimitPolicy(30, 60);
+        }
+
+        public List<String> effectiveTrustedProxyCidrs() {
+            return trustedProxyCidrs != null ? trustedProxyCidrs : DEFAULT_TRUSTED_PROXY_CIDRS;
         }
 
         public record LimitPolicy(

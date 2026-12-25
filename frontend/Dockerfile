@@ -15,7 +15,9 @@ RUN rm -f /etc/nginx/conf.d/default.conf \
     && mkdir -p /run/nginx \
     && sed -i '/^user\s\+nginx;/d; s|/run/nginx.pid|/run/nginx/nginx.pid|' /etc/nginx/nginx.conf \
     && chown -R nginx:nginx /run/nginx /var/cache/nginx /var/log/nginx /etc/nginx/conf.d /usr/share/nginx/html
+COPY --chown=nginx:nginx 00-realip.conf /etc/nginx/conf.d/00-realip.conf
 COPY --chown=nginx:nginx nginx.conf /etc/nginx/conf.d/default.conf
+COPY --chmod=0755 18-runweave-proxy.sh /docker-entrypoint.d/18-runweave-proxy.sh
 COPY --chown=nginx:nginx --from=build /app/dist /usr/share/nginx/html
 
 USER nginx

@@ -37,10 +37,15 @@ public class RateLimiterService {
 
     private final StringRedisTemplate redisTemplate;
     private final RunWeaveProperties properties;
+    private final List<CidrMatcher> trustedProxyMatchers;
 
     public RateLimiterService(StringRedisTemplate redisTemplate, RunWeaveProperties properties) {
         this.redisTemplate = redisTemplate;
         this.properties = properties;
+        this.trustedProxyMatchers = properties.rateLimit().effectiveTrustedProxyCidrs().stream()
+                .filter(cidr -> cidr != null && !cidr.isBlank())
+                .map(CidrMatcher::parse)
+                .toList();
     }
 
     public void checkAuthLimit(String bucket,
@@ -87,7 +92,9 @@ public class RateLimiterService {
     }
 
     public String resolveClientIp(HttpServletRequest request) {
-        if (properties.rateLimit().trustForwardedHeaders()) {
+        String rawRemoteAddr = request.getRemoteAddr();
+        String remoteAddr = normalizeIpLiteral(rawRemoteAddr);
+        if (properties.rateLimit().trustForwardedHeaders() && isTrustedProxy(remoteAddr)) {
             // Only inspect the rightmost entry appended by the trusted reverse proxy.
             // Never fall back to earlier client-controlled entries when the rightmost entry is invalid.
             String forwarded = request.getHeader("X-Forwarded-For");
@@ -104,13 +111,73 @@ public class RateLimiterService {
                 return realIp;
             }
         }
-        String remoteAddr = normalizeIpLiteral(request.getRemoteAddr());
         if (remoteAddr != null) {
             return remoteAddr;
         }
-        return request.getRemoteAddr() != null && !request.getRemoteAddr().isBlank()
-                ? request.getRemoteAddr().trim()
+        return rawRemoteAddr != null && !rawRemoteAddr.isBlank()
+                ? rawRemoteAddr.trim()
                 : "unknown";
+    }
+
+    private boolean isTrustedProxy(String normalizedRemoteAddr) {
+        if (normalizedRemoteAddr == null || trustedProxyMatchers.isEmpty()) {
+            return false;
+        }
+        try {
+            InetAddress remote = InetAddress.getByName(normalizedRemoteAddr);
+            for (CidrMatcher matcher : trustedProxyMatchers) {
+                if (matcher.matches(remote)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (UnknownHostException ex) {
+            return false;
+        }
+    }
+
+    private record CidrMatcher(byte[] networkBytes, int prefixLength) {
+
+        static CidrMatcher parse(String rawCidr) {
+            String trimmed = rawCidr.trim();
+            int slash = trimmed.indexOf('/');
+            String ipPart = slash >= 0 ? trimmed.substring(0, slash).trim() : trimmed;
+            String normalizedIp = normalizeIpLiteral(ipPart);
+            if (normalizedIp == null) {
+                throw new IllegalArgumentException("Invalid trusted proxy IP/CIDR: " + rawCidr);
+            }
+            try {
+                InetAddress addr = InetAddress.getByName(normalizedIp);
+                byte[] bytes = addr.getAddress();
+                int maxBits = bytes.length * 8;
+                int prefix = slash >= 0 ? Integer.parseInt(trimmed.substring(slash + 1).trim()) : maxBits;
+                if (prefix < 0 || prefix > maxBits) {
+                    throw new IllegalArgumentException("Invalid CIDR prefix length in trusted proxy: " + rawCidr);
+                }
+                return new CidrMatcher(bytes, prefix);
+            } catch (UnknownHostException | NumberFormatException ex) {
+                throw new IllegalArgumentException("Invalid trusted proxy IP/CIDR: " + rawCidr, ex);
+            }
+        }
+
+        boolean matches(InetAddress candidate) {
+            byte[] candidateBytes = candidate.getAddress();
+            if (candidateBytes.length != networkBytes.length) {
+                return false;
+            }
+            int fullBytes = prefixLength / 8;
+            for (int i = 0; i < fullBytes; i++) {
+                if (candidateBytes[i] != networkBytes[i]) {
+                    return false;
+                }
+            }
+            int remainingBits = prefixLength % 8;
+            if (remainingBits == 0) {
+                return true;
+            }
+            int mask = (0xFF << (8 - remainingBits)) & 0xFF;
+            return (candidateBytes[fullBytes] & mask) == (networkBytes[fullBytes] & mask);
+        }
     }
 
     private static String normalizeIpLiteral(String raw) {

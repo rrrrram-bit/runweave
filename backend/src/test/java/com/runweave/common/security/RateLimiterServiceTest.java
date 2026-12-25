@@ -151,4 +151,67 @@ class RateLimiterServiceTest {
                     .isEqualTo("172.18.0.5");
         }
     }
+
+    @Test
+    void ignoresForwardedHeadersFromUntrustedProxyPeerEvenWhenEnabled() {
+        RunWeaveProperties trustedProps = new RunWeaveProperties(
+                properties.jwt(),
+                properties.worker(),
+                properties.scheduler(),
+                properties.retry(),
+                new RunWeaveProperties.RateLimitProperties(
+                        true,
+                        properties.rateLimit().register(),
+                        properties.rateLimit().login(),
+                        properties.rateLimit().refresh(),
+                        properties.rateLimit().jobCreate(),
+                        properties.rateLimit().effectiveScheduleCreate(),
+                        List.of("172.18.0.0/24", "::1/128")
+                )
+        );
+        RateLimiterService trustedLimiter = new RateLimiterService(redisTemplate, trustedProps);
+
+        // Public/untrusted direct peer attempting to spoof X-Forwarded-For & X-Real-IP
+        HttpServletRequest untrustedReq = mock(HttpServletRequest.class);
+        when(untrustedReq.getRemoteAddr()).thenReturn("198.51.100.25");
+        when(untrustedReq.getHeader("X-Forwarded-For")).thenReturn("203.0.113.99");
+        when(untrustedReq.getHeader("X-Real-IP")).thenReturn("203.0.113.99");
+        assertThat(trustedLimiter.resolveClientIp(untrustedReq)).isEqualTo("198.51.100.25");
+
+        // Docker subnet outside configured CIDR must also be treated as untrusted
+        when(untrustedReq.getRemoteAddr()).thenReturn("172.19.0.5");
+        assertThat(trustedLimiter.resolveClientIp(untrustedReq)).isEqualTo("172.19.0.5");
+
+        // Peer inside configured trusted CIDR honors rightmost X-Forwarded-For
+        HttpServletRequest trustedReq = mock(HttpServletRequest.class);
+        when(trustedReq.getRemoteAddr()).thenReturn("172.18.0.10");
+        when(trustedReq.getHeader("X-Forwarded-For")).thenReturn("198.51.100.55");
+        assertThat(trustedLimiter.resolveClientIp(trustedReq)).isEqualTo("198.51.100.55");
+
+        // IPv6 trusted proxy peer also honors forwarded client IP
+        when(trustedReq.getRemoteAddr()).thenReturn("0:0:0:0:0:0:0:1");
+        when(trustedReq.getHeader("X-Forwarded-For")).thenReturn("2001:db8::42");
+        assertThat(trustedLimiter.resolveClientIp(trustedReq)).isEqualTo("2001:db8:0:0:0:0:0:42");
+    }
+
+    @Test
+    void rejectsInvalidTrustedProxyCidrConfiguration() {
+        RunWeaveProperties invalidProps = new RunWeaveProperties(
+                properties.jwt(),
+                properties.worker(),
+                properties.scheduler(),
+                properties.retry(),
+                new RunWeaveProperties.RateLimitProperties(
+                        true,
+                        properties.rateLimit().register(),
+                        properties.rateLimit().login(),
+                        properties.rateLimit().refresh(),
+                        properties.rateLimit().jobCreate(),
+                        properties.rateLimit().effectiveScheduleCreate(),
+                        List.of("172.18.0.0/99")
+                )
+        );
+        assertThatThrownBy(() -> new RateLimiterService(redisTemplate, invalidProps))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

@@ -51,3 +51,6 @@ services:
 
   web:
     mem_limit: 96m
+    environment:
+      # OCI terminates TLS in Caddy on the host and proxies to 127.0.0.1:3000; restore real client IP & HTTPS proto
+      RUNWEAVE_TRUST_UPSTREAM_PROXY: "${RUNWEAVE_TRUST_UPSTREAM_PROXY:-true}"
