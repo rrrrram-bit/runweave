@@ -1,311 +1,376 @@
-\<!-- ============================================================ -->
+<!-- ============================================================ -->
+<!--                                                              -->
+<!--                    RUNWEAVE | BLUE EDITION                   -->
+<!--              Distributed Execution Infrastructure            -->
+<!--                                                              -->
+<!-- ============================================================ -->
 
-\<!--                                                              -->
+<div align="center">
 
-\<!--                    RUNWEAVE | CRIMSON EDITION                -->
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:070B18,30:172554,65:1D4ED8,100:06B6D4&height=270&section=header&text=RunWeave&fontSize=82&fontColor=FFFFFF&fontAlignY=37&desc=Distributed%20Job%20Orchestration%20Platform&descSize=19&descAlignY=59&animation=fadeIn" width="100%" alt="RunWeave — Distributed Job Orchestration"/>
 
-\<!--             Reliable Execution. Distributed by Design.       -->
+<img src="https://readme-typing-svg.demolab.com?font=Outfit&weight=600&size=23&duration=3000&pause=1100&color=38BDF8&center=true&vCenter=true&repeat=true&width=850&height=48&lines=Claim+Safely.;Execute+Concurrently.;Recover+Automatically.;Fence+Out+Stale+Workers.;Build+Systems+That+Survive+Failure." alt="RunWeave Engineering Principles"/>
 
-\<!--                                                              -->
+<br/>
 
-\<!-- ============================================================ -->
+### Background jobs that survive worker crashes.
 
-\<div align="center">
+A distributed job orchestration platform for scheduling, executing, coordinating, and recovering asynchronous workloads across independent processes.
 
-\<img src="[https://capsule-render.vercel.app/api?type=waving&color=0:09090B,35:450A0A,70:991B1B,100\:DC2626&height=250&section=header&text=RunWeave&fontSize=78&fontColor=FFFFFF&fontAlignY=38&desc=Reliable%20Execution.%20Distributed%20by%20Design.&descSize=17&descAlignY=60&animation=fadeIn](https://capsule-render.vercel.app/api?type=waving\&color=0:09090B,35:450A0A,70:991B1B,100\:DC2626\&height=250\&section=header\&text=RunWeave\&fontSize=78\&fontColor=FFFFFF\&fontAlignY=38\&desc=Reliable%20Execution.%20Distributed%20by%20Design.\&descSize=17\&descAlignY=60\&animation=fadeIn)" width="100%" alt="RunWeave Banner"/>
+<br/>
 
-\<img src="[https://readme-typing-svg.demolab.com?font=Outfit&weight=600&size=23&duration=3000&pause=1000&color=F87171&center=true&vCenter=true&repeat=true&width=850&height=45&lines=Orchestrate+Jobs.+Not+Chaos.;Concurrency+Without+Compromise.;Built+for+Failure.+Designed+for+Recovery.;Reliable+Background+Execution+at+Its+Core](https://readme-typing-svg.demolab.com?font=Outfit\&weight=600\&size=23\&duration=3000\&pause=1000\&color=F87171\&center=true\&vCenter=true\&repeat=true\&width=850\&height=45\&lines=Orchestrate+Jobs.+Not+Chaos.;Concurrency+Without+Compromise.;Built+for+Failure.+Designed+for+Recovery.;Reliable+Background+Execution+at+Its+Core)." alt="RunWeave Tagline"/>
+<a href="https://github.com/rrrrram-bit/runweave">
+<img src="https://img.shields.io/badge/EXPLORE_RUNWEAVE-1D4ED8?style=for-the-badge&logo=github&logoColor=white" alt="Explore RunWeave"/>
+</a>
+<a href="https://github.com/rrrrram-bit/runweave/issues">
+<img src="https://img.shields.io/badge/REPORT_AN_ISSUE-172554?style=for-the-badge&logo=github&logoColor=white" alt="Report an Issue"/>
+</a>
+<a href="https://github.com/rrrrram-bit/runweave/tree/main/docs">
+<img src="https://img.shields.io/badge/TECHNICAL_DOCS-0891B2?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Technical Documentation"/>
+</a>
 
-\<br/>
+<br/><br/>
 
-**Distributed Job Orchestration · Concurrent Execution · Fault Recovery**
+<img src="https://github.com/rrrrram-bit/runweave/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI Status"/>
+<img src="https://img.shields.io/badge/Java-21-1D4ED8?style=flat-square&logo=openjdk&logoColor=white" alt="Java 21"/>
+<img src="https://img.shields.io/badge/Spring_Boot-3.4-1D4ED8?style=flat-square&logo=springboot&logoColor=white" alt="Spring Boot"/>
+<img src="https://img.shields.io/badge/PostgreSQL-16-0E7490?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL"/>
+<img src="https://img.shields.io/badge/Redis-7-0891B2?style=flat-square&logo=redis&logoColor=white" alt="Redis"/>
+<img src="https://img.shields.io/badge/React-18-172554?style=flat-square&logo=react&logoColor=61DAFB" alt="React"/>
+<img src="https://img.shields.io/badge/TypeScript-Blue-1D4ED8?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript"/>
+<img src="https://img.shields.io/badge/Docker-Compose-0E7490?style=flat-square&logo=docker&logoColor=white" alt="Docker Compose"/>
 
-*A distributed background job processing platform engineered for reliable scheduling, concurrent execution, worker coordination, and measurable performance.*
+<br/>
 
-\<br/>
+<img src="https://img.shields.io/github/stars/rrrrram-bit/runweave?style=flat-square&color=1D4ED8&logo=github" alt="Stars"/>
+<img src="https://img.shields.io/github/forks/rrrrram-bit/runweave?style=flat-square&color=0891B2" alt="Forks"/>
+<img src="https://img.shields.io/github/last-commit/rrrrram-bit/runweave?style=flat-square&color=0E7490" alt="Last Commit"/>
+<img src="https://img.shields.io/github/repo-size/rrrrram-bit/runweave?style=flat-square&color=172554" alt="Repository Size"/>
 
-\<a href="[https://github.com/rrrrram-bit/runweave](https://github.com/rrrrram-bit/runweave)">
-&#x20; \<img src="[https://img.shields.io/badge/EXPLORE_RUNWEAVE-DC2626?style=for-the-badge&logo=github&logoColor=white](https://img.shields.io/badge/EXPLORE_RUNWEAVE-DC2626?style=for-the-badge\&logo=github\&logoColor=white)" alt="Explore RunWeave"/>
-\</a>
-\<a href="[https://github.com/rrrrram-bit/runweave/issues](https://github.com/rrrrram-bit/runweave/issues)">
-&#x20; \<img src="[https://img.shields.io/badge/REPORT_AN_ISSUE-18181B?style=for-the-badge&logo=github&logoColor=white](https://img.shields.io/badge/REPORT_AN_ISSUE-18181B?style=for-the-badge\&logo=github\&logoColor=white)" alt="Report an Issue"/>
-\</a>
-\<a href="[https://github.com/rrrrram-bit/runweave/tree/main/docs](https://github.com/rrrrram-bit/runweave/tree/main/docs)">
-&#x20; \<img src="[https://img.shields.io/badge/EXPLORE_DOCUMENTATION-991B1B?style=for-the-badge&logo=readthedocs&logoColor=white](https://img.shields.io/badge/EXPLORE_DOCUMENTATION-991B1B?style=for-the-badge\&logo=readthedocs\&logoColor=white)" alt="Documentation"/>
-\</a>
+<br/><br/>
 
-\<br/>\<br/>
+<img src="https://img.shields.io/badge/DOMAIN-Distributed%20Systems-172554?style=flat-square" alt="Distributed Systems"/>
+<img src="https://img.shields.io/badge/EXECUTION-Concurrent%20Workers-1D4ED8?style=flat-square" alt="Concurrent Workers"/>
+<img src="https://img.shields.io/badge/CONSISTENCY-Transactional%20Outbox-0E7490?style=flat-square" alt="Transactional Outbox"/>
+<img src="https://img.shields.io/badge/RECOVERY-Fenced%20Leases-0891B2?style=flat-square" alt="Fenced Leases"/>
+<img src="https://img.shields.io/badge/DESIGN-PostgreSQL%20First-172554?style=flat-square" alt="PostgreSQL First"/>
 
-\<img src="[https://img.shields.io/badge/Backend-Java%2021-DC2626?style=flat-square&logo=openjdk&logoColor=white](https://img.shields.io/badge/Backend-Java%2021-DC2626?style=flat-square\&logo=openjdk\&logoColor=white)" alt="Java"/>
-\<img src="[https://img.shields.io/badge/Framework-Spring%20Boot%203.4-991B1B?style=flat-square&logo=springboot&logoColor=white](https://img.shields.io/badge/Framework-Spring%20Boot%203.4-991B1B?style=flat-square\&logo=springboot\&logoColor=white)" alt="Spring Boot"/>
-\<img src="[https://img.shields.io/badge/Database-PostgreSQL%2016-7F1D1D?style=flat-square&logo=postgresql&logoColor=white](https://img.shields.io/badge/Database-PostgreSQL%2016-7F1D1D?style=flat-square\&logo=postgresql\&logoColor=white)" alt="PostgreSQL"/>
-\<img src="[https://img.shields.io/badge/Coordination-Redis-DC2626?style=flat-square&logo=redis&logoColor=white](https://img.shields.io/badge/Coordination-Redis-DC2626?style=flat-square\&logo=redis\&logoColor=white)" alt="Redis"/>
-\<img src="[https://img.shields.io/badge/Frontend-React%20%2B%20TypeScript-27272A?style=flat-square&logo=react&logoColor=61DAFB](https://img.shields.io/badge/Frontend-React%20%2B%20TypeScript-27272A?style=flat-square\&logo=react\&logoColor=61DAFB)" alt="React"/>
-\<img src="[https://img.shields.io/badge/Infrastructure-Docker-991B1B?style=flat-square&logo=docker&logoColor=white](https://img.shields.io/badge/Infrastructure-Docker-991B1B?style=flat-square\&logo=docker\&logoColor=white)" alt="Docker"/>
-
-\<br/>
-
-\<img src="[https://img.shields.io/github/actions/workflow/status/rrrrram-bit/runweave/ci.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white&color=DC2626](https://img.shields.io/github/actions/workflow/status/rrrrram-bit/runweave/ci.yml?branch=main\&style=flat-square\&label=CI\&logo=githubactions\&logoColor=white\&color=DC2626)" alt="CI Status"/>
-\<img src="[https://img.shields.io/github/stars/rrrrram-bit/runweave?style=flat-square&color=DC2626&logo=github](https://img.shields.io/github/stars/rrrrram-bit/runweave?style=flat-square\&color=DC2626\&logo=github)" alt="GitHub Stars"/>
-\<img src="[https://img.shields.io/github/forks/rrrrram-bit/runweave?style=flat-square&color=991B1B](https://img.shields.io/github/forks/rrrrram-bit/runweave?style=flat-square\&color=991B1B)" alt="GitHub Forks"/>
-\<img src="[https://img.shields.io/github/last-commit/rrrrram-bit/runweave?style=flat-square&color=B91C1C](https://img.shields.io/github/last-commit/rrrrram-bit/runweave?style=flat-square\&color=B91C1C)" alt="Last Commit"/>
-\<img src="[https://img.shields.io/github/repo-size/rrrrram-bit/runweave?style=flat-square&color=7F1D1D](https://img.shields.io/github/repo-size/rrrrram-bit/runweave?style=flat-square\&color=7F1D1D)" alt="Repository Size"/>
-
-\<br/>\<br/>
-
-\<img src="[https://img.shields.io/badge/Domain-Distributed%20Systems-991B1B?style=flat-square](https://img.shields.io/badge/Domain-Distributed%20Systems-991B1B?style=flat-square)" alt="Domain"/>
-\<img src="[https://img.shields.io/badge/Execution-Concurrent%20Workers-DC2626?style=flat-square](https://img.shields.io/badge/Execution-Concurrent%20Workers-DC2626?style=flat-square)" alt="Execution"/>
-\<img src="[https://img.shields.io/badge/Consistency-Transactional%20Outbox-7F1D1D?style=flat-square](https://img.shields.io/badge/Consistency-Transactional%20Outbox-7F1D1D?style=flat-square)" alt="Consistency"/>
-\<img src="[https://img.shields.io/badge/Recovery-Fenced%20Leases-991B1B?style=flat-square](https://img.shields.io/badge/Recovery-Fenced%20Leases-991B1B?style=flat-square)" alt="Recovery"/>
-\<img src="[https://img.shields.io/badge/Testing-Performance%20Benchmarked-27272A?style=flat-square](https://img.shields.io/badge/Testing-Performance%20Benchmarked-27272A?style=flat-square)" alt="Testing"/>
-
-\<br/>\<br/>
+<br/><br/>
 
 [Overview](#overview) ·
-[Capabilities](#core-capabilities) ·
+[Features](#core-capabilities) ·
+[Execution](#how-it-works) ·
 [Architecture](#system-architecture) ·
 [Benchmarks](#performance-engineering) ·
-[Tech Stack](#technology-stack) ·
 [Setup](#getting-started) ·
 [Documentation](#documentation)
 
-\</div>
+</div>
 
 ---
 
-\<a id="overview">\</a>
+<a id="overview"></a>
 
 ## ◈ Overview
 
-> **Background execution is easy. Reliable distributed execution is an engineering problem.**
+> **A job should not be lost because the process executing it disappeared.**
 
-**RunWeave** is a distributed job orchestration and execution platform designed to manage background workloads across independently running workers.
+RunWeave is a distributed background job orchestration platform built around one central engineering principle:
 
-It provides a structured execution lifecycle for immediate, delayed, and recurring jobs while addressing the difficult problems that emerge when multiple workers compete for work, processes crash, messages are lost, and execution ownership becomes stale.
+**Persist work first. Coordinate workers second. Recover when execution fails.**
 
-Rather than relying on an in-memory queue or treating Redis as the source of truth, RunWeave uses PostgreSQL as its authoritative persistence and job-claiming layer, with Redis providing low-latency coordination and worker wake-up signals.
+It manages asynchronous workloads across independent API, scheduler, and worker processes. Jobs are persisted in PostgreSQL, claimed through transactional concurrency control, and executed by workers that maintain renewable leases.
 
-The system combines transactional outbox processing, atomic job claiming, fenced worker leases, retry management, dead-letter handling, and operational monitoring into one cohesive architecture.
+Redis provides low-latency worker wake-up signals, while PostgreSQL remains the authoritative source of job state.
 
-### The Engineering Principles
+This separation allows RunWeave to continue discovering work even when Redis becomes unavailable or a notification is missed.
 
-\<table>
-\<tr>
-\<td width="33%" align="center">
+### The execution philosophy
+
+<table>
+<tr>
+<td width="33%" align="center">
 
 ### 01
 
-**ORCHESTRATE**
+**CLAIM**
 
-Schedule, prioritize, and persist background workloads.
+Workers atomically acquire available jobs without competing for the same database row.
 
-\</td>
-\<td width="33%" align="center">
+</td>
+<td width="33%" align="center">
 
 ### 02
 
-**COORDINATE**
+**EXECUTE**
 
-Manage worker ownership, concurrency, and execution leases.
+Workers maintain renewable leases and use fencing to protect execution ownership.
 
-\</td>
-\<td width="33%" align="center">
+</td>
+<td width="33%" align="center">
 
 ### 03
 
 **RECOVER**
 
-Handle process failures, retries, stale workers, and lost signals.
+Expired work is reclaimed, retried, or moved to the dead-letter queue.
 
-\</td>
-\</tr>
-\</table>
+</td>
+</tr>
+</table>
 
-### What RunWeave Solves
+### Engineering challenges addressed
 
-- Concurrent workers attempting to claim the same job.
-- Jobs becoming stranded when processes terminate unexpectedly.
-- Stale workers attempting to finalize work after losing ownership.
-- Database and message-broker consistency challenges.
-- Inefficient polling and unnecessary worker wake-ups.
-- Retry storms and uncontrolled execution.
-- Difficulties measuring real execution throughput and latency.
+- Concurrent workers competing for the same workload.
+- Worker crashes during active execution.
+- Stale workers attempting to finalize previously owned jobs.
+- Database and message-broker consistency.
+- Lost wake-up signals and delayed job discovery.
+- Retry management and failure recovery.
+- Execution latency and database contention.
+- Operational visibility across a worker fleet.
 
 ---
 
-\<a id="core-capabilities">\</a>
+<a id="core-capabilities"></a>
 
 ## ⚡ Core Capabilities
 
-\<table>
-\<tr>
-\<td width="50%" valign="top">
+<table>
+<tr>
+<td width="50%" valign="top">
 
-### ◈ Job Orchestration
+### ◈ Scheduling & Orchestration
 
 - Immediate job submission.
 - Delayed job execution.
-- Recurring schedules.
-- Priority-based execution.
-- Job cancellation.
-- Idempotent job submission.
-- Persistent job lifecycle tracking.
+- Recurring cron schedules.
+- Priority-based job execution.
+- Time-zone-aware scheduling.
+- Misfire handling policies.
+- Persistent job lifecycle.
 
-\</td>
-\<td width="50%" valign="top">
+</td>
+<td width="50%" valign="top">
 
-### ◈ Distributed Workers
+### ◈ Distributed Execution
 
 - Independent worker processes.
 - Worker registration and heartbeats.
-- Bounded execution concurrency.
+- Bounded worker concurrency.
 - Atomic PostgreSQL job claiming.
-- Lease renewal.
+- Renewable worker leases.
 - Fencing-token protection.
 - Graceful worker shutdown.
 
-\</td>
-\</tr>
-\<tr>
-\<td width="50%" valign="top">
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
 
 ### ◈ Reliability & Recovery
 
 - Transactional outbox.
-- Redis-based worker wake-up.
+- Redis Pub/Sub wake-ups.
 - Polling fallback.
 - Expired lease reclamation.
-- Configurable retry behavior.
+- Exponential retry backoff.
 - Dead-letter queue.
-- Execution history and logs.
+- Dead-letter replay.
 
-\</td>
-\<td width="50%" valign="top">
+</td>
+<td width="50%" valign="top">
 
-### ◈ Enterprise-Oriented Features
+### ◈ Security & Access Control
 
 - JWT authentication.
-- Rotating refresh tokens.
+- Refresh-token rotation.
 - Role-based access control.
 - Resource ownership enforcement.
-- SSRF-protected webhooks.
-- PDF, CSV, and JSON report generation.
-- Artifact storage and authenticated downloads.
+- Rate limiting.
+- Secret redaction.
+- SSRF protection for webhook execution.
 
-\</td>
-\</tr>
-\<tr>
-\<td width="50%" valign="top">
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
 
-### ◈ Scheduling & Coordination
+### ◈ Reports & Artifacts
 
-- Scheduler leader election.
-- Outbox event dispatching.
-- Delayed-job promotion.
-- Recurring schedule generation.
-- Worker capacity coordination.
-- Recovery and retention tasks.
-
-\</td>
-\<td width="50%" valign="top">
-
-### ◈ Monitoring & Operations
-
-- Worker fleet visibility.
-- Job execution metrics.
-- Dashboard aggregates.
-- Dead-letter inspection and replay.
-- Outbox failure inspection.
+- CSV report generation.
+- JSON report generation.
+- PDF report generation.
+- SHA-256 artifact checksums.
+- Authenticated artifact downloads.
 - Artifact retention cleanup.
-- Structured execution logging.
 
-\</td>
-\</tr>
-\</table>
+</td>
+<td width="50%" valign="top">
+
+### ◈ Observability & Operations
+
+- Execution history.
+- Job-level logs.
+- Worker fleet monitoring.
+- Dashboard metrics.
+- Prometheus metrics.
+- Outbox failure inspection.
+- Dead-letter inspection.
+
+</td>
+</tr>
+</table>
+
+### Supported job handlers
+
+| Job Type | Responsibility |
+|:---|:---|
+| `REPORT_GENERATION` | Generate CSV, JSON, and PDF reports |
+| `HTTP_WEBHOOK` | Deliver requests to external HTTP endpoints |
+| `DATA_SYNC` | Execute simulated batch synchronization workloads |
 
 ---
 
-## 🧬 The Execution Model
+## 🧬 The Core Execution Model
 
-RunWeave separates durable job state from transient coordination.
+RunWeave separates durable state from transient coordination.
 
-| Responsibility             | Component            | Design                      |
-| :------------------------- | :------------------- | :-------------------------- |
-| Job persistence            | PostgreSQL           | Authoritative state         |
-| Job claiming               | PostgreSQL           | `FOR UPDATE SKIP LOCKED`    |
-| Event publication          | Transactional outbox | Durable delivery            |
-| Worker wake-up             | Redis Pub/Sub        | Best-effort signaling       |
-| Lost-signal recovery       | Worker polling       | Fallback mechanism          |
-| Execution ownership        | Worker leases        | Time-bounded ownership      |
-| Stale execution protection | Fencing epochs       | Reject obsolete ownership   |
-| Failed workloads           | Dead-letter queue    | Explicit failure management |
+| Responsibility | Technology | Purpose |
+|:---|:---|:---|
+| Job persistence | PostgreSQL | Authoritative job state |
+| Job claiming | PostgreSQL | Atomic concurrent claiming |
+| Event publication | Transactional outbox | Durable event intent |
+| Worker wake-up | Redis Pub/Sub | Low-latency notification |
+| Signal recovery | Polling | Discover work after missed signals |
+| Execution ownership | Worker leases | Time-bounded ownership |
+| Stale execution protection | Fencing epochs | Reject obsolete execution results |
+| Failure handling | Retry and DLQ | Controlled recovery |
 
-> PostgreSQL determines what work exists and who owns it. Redis helps workers discover when work may be available.
+> Redis tells workers that work may exist. PostgreSQL decides which worker owns it.
 
 ---
 
-\<a id="system-architecture">\</a>
+<a id="how-it-works"></a>
+
+## 🔄 How It Works
+
+### Job execution lifecycle
+
+```mermaid
+flowchart TD
+    A["Job submitted through API"] --> B["Validate and persist job"]
+    B --> C["Create transactional outbox event"]
+    C --> D["Commit PostgreSQL transaction"]
+
+    D --> E["Publish best-effort Redis wake-up"]
+    E --> F["Worker wakes or polling detects work"]
+
+    F --> G["Atomic PostgreSQL job claim"]
+    G --> H["Acquire execution lease and fencing epoch"]
+    H --> I["Execute job handler"]
+
+    I --> J{"Execution outcome"}
+
+    J -->|Success| K["Validate ownership and finalize"]
+    J -->|Retryable failure| L["Schedule retry with backoff"]
+    J -->|Permanent failure| M["Dead-letter handling"]
+
+    L --> N["Delayed-job promotion"]
+    N --> F
+
+    K --> O["COMPLETED"]
+    M --> P["DEAD_LETTER"]
+
+    classDef input fill:#172554,stroke:#38BDF8,color:#FFFFFF
+    classDef process fill:#1D4ED8,stroke:#60A5FA,color:#FFFFFF
+    classDef decision fill:#27272A,stroke:#38BDF8,color:#FFFFFF
+    classDef success fill:#14532D,stroke:#4ADE80,color:#FFFFFF
+    classDef failure fill:#7F1D1D,stroke:#FCA5A5,color:#FFFFFF
+
+    class A,B,C,D input
+    class E,F,G,H,I process
+    class J decision
+    class K,O success
+    class L,M,N,P failure
+```
+
+### What happens when a worker crashes?
+
+Consider a job claimed by Worker A.
+
+| Step | Event | System Behavior |
+|:---:|:---|:---|
+| 1 | Worker A claims a job | Execution begins with lease epoch 1 |
+| 2 | Worker A stops responding | Its lease eventually expires |
+| 3 | Recovery detects expiration | The previous execution is timed out and eligible for retry |
+| 4 | Worker B claims the job | A newer ownership epoch is established |
+| 5 | Worker A attempts to finalize | Its stale ownership is rejected |
+
+This is the purpose of fencing: a worker that has lost ownership cannot overwrite the state established by a newer owner.
+
+---
+
+<a id="system-architecture"></a>
 
 ## 🏗 System Architecture
 
-RunWeave follows a distributed service architecture that separates API requests, scheduling, job execution, persistence, and coordination.
+RunWeave separates the application API, scheduling engine, execution workers, persistence layer, and coordination infrastructure.
 
-### High-Level Architecture
+### Distributed system overview
 
 ```mermaid
 flowchart TB
     USER["Client / Browser"]
 
-    subgraph FRONTEND["PRESENTATION LAYER"]
-        WEB["React + TypeScript"]
-        NGINX["Nginx"]
-        WEB --> NGINX
+    subgraph PRESENTATION["PRESENTATION"]
+        UI["React + TypeScript"]
+        NG["Nginx"]
+        UI --> NG
     end
 
-    subgraph APPLICATION["APPLICATION LAYER"]
+    subgraph APPLICATION["APPLICATION SERVICES"]
         API["Spring Boot API"]
         AUTH["Authentication & Authorization"]
-        JOBS["Job Management"]
+        JOB["Job Management"]
         SCHEDULE["Schedule Management"]
+
         API --> AUTH
-        API --> JOBS
+        API --> JOB
         API --> SCHEDULE
     end
 
-    subgraph PROCESSING["DISTRIBUTED PROCESSING"]
-        SCHED["Scheduler Service"]
+    subgraph EXECUTION["EXECUTION SERVICES"]
+        SCH["Scheduler"]
         W1["Worker 1"]
         W2["Worker 2"]
         WN["Worker N"]
     end
 
-    subgraph PERSISTENCE["DURABLE PERSISTENCE"]
-        PG[("PostgreSQL 16")]
+    subgraph DATABASE["DURABLE DATA"]
+        PG[("PostgreSQL")]
         OUTBOX["Transactional Outbox"]
-        DLQ["Dead-Letter Queue"]
-        ARTIFACT["Artifact Storage"]
+        EXEC["Execution Records"]
+        ART["Artifact Volume"]
+
         PG --- OUTBOX
-        PG --- DLQ
-        PG --- ARTIFACT
+        PG --- EXEC
     end
 
     subgraph COORDINATION["COORDINATION"]
-        REDIS[("Redis 7")]
-        PUB["Worker Wake-up Signals"]
-        REDIS --- PUB
+        REDIS[("Redis")]
+        SIGNAL["Pub/Sub Wake-up"]
     end
 
-    USER --> WEB
-    NGINX --> API
-    JOBS --> PG
-    SCHEDULE --> PG
-    SCHED --> PG
-    SCHED --> REDIS
-    OUTBOX --> SCHED
+    USER --> UI
+    NG --> API
 
-    PG --> W1
-    PG --> W2
-    PG --> WN
+    JOB --> PG
+    SCHEDULE --> PG
+    SCH --> PG
+
+    OUTBOX --> SCH
+    SCH -.-> REDIS
 
     REDIS -.-> W1
     REDIS -.-> W2
@@ -315,393 +380,327 @@ flowchart TB
     W2 --> PG
     WN --> PG
 
-    W1 --> ARTIFACT
-    W2 --> ARTIFACT
-    WN --> ARTIFACT
+    W1 --> ART
+    W2 --> ART
+    WN --> ART
 
-    classDef client fill:#450A0A,stroke:#F87171,color:#FFFFFF
-    classDef app fill:#7F1D1D,stroke:#EF4444,color:#FFFFFF
-    classDef processing fill:#991B1B,stroke:#FCA5A5,color:#FFFFFF
-    classDef persistence fill:#18181B,stroke:#A1A1AA,color:#FFFFFF
-    classDef coordination fill:#450A0A,stroke:#DC2626,color:#FFFFFF
+    PG --> W1
+    PG --> W2
+    PG --> WN
 
-    class USER,WEB,NGINX client
-    class API,AUTH,JOBS,SCHEDULE app
-    class SCHED,W1,W2,WN processing
-    class PG,OUTBOX,DLQ,ARTIFACT persistence
-    class REDIS,PUB coordination
+    REDIS --- SIGNAL
+
+    classDef presentation fill:#172554,stroke:#38BDF8,color:#FFFFFF
+    classDef application fill:#1D4ED8,stroke:#60A5FA,color:#FFFFFF
+    classDef execution fill:#0E7490,stroke:#67E8F9,color:#FFFFFF
+    classDef database fill:#18181B,stroke:#A1A1AA,color:#FFFFFF
+    classDef coordination fill:#164E63,stroke:#22D3EE,color:#FFFFFF
+
+    class USER,UI,NG presentation
+    class API,AUTH,JOB,SCHEDULE application
+    class SCH,W1,W2,WN execution
+    class PG,OUTBOX,EXEC,ART database
+    class REDIS,SIGNAL coordination
 ```
 
-### Component Responsibilities
+### Component responsibilities
 
-| Component          | Responsibility                                                                 |
-| :----------------- | :----------------------------------------------------------------------------- |
-| React + TypeScript | Job management and operational interface                                       |
-| Nginx              | Frontend serving and API reverse proxy                                         |
-| Spring Boot API    | Authentication, job submission, schedules, and REST endpoints                  |
-| Scheduler          | Outbox dispatch, delayed promotion, recurring schedules, and lease recovery    |
-| Workers            | Claim and execute jobs with bounded concurrency                                |
-| PostgreSQL         | Durable job state, execution history, schedules, and transactional consistency |
-| Redis              | Worker wake-up signals and supporting coordination                             |
-| Artifact Storage   | Generated report and file persistence                                          |
+| Component | Responsibility |
+|:---|:---|
+| React + TypeScript | Job management and monitoring interface |
+| Nginx | Frontend serving and API reverse proxy |
+| Spring Boot API | Authentication, job submission, schedules, and REST APIs |
+| Scheduler | Outbox dispatch, delayed promotion, recurring schedules, and lease recovery |
+| Worker processes | Job claiming, execution, and lifecycle updates |
+| PostgreSQL | Durable job state, execution history, and scheduling data |
+| Redis | Worker wake-up and supporting coordination |
+| Artifact volume | Generated report and file persistence |
 
-### The Job Lifecycle
+### Critical design decisions
 
-```mermaid
-flowchart TD
-    A["Client submits a job"] --> B["API validates request"]
-    B --> C["PostgreSQL transaction"]
-    C --> D["Persist job + outbox event"]
-    D --> E["Transaction commits"]
-    E --> F["Best-effort Redis wake-up"]
-    F --> G["Worker receives signal or polling fallback"]
-    G --> H["Atomic PostgreSQL claim"]
-    H --> I["Acquire execution ownership"]
-    I --> J["Execute job handler"]
-    J --> K{"Execution result"}
-
-    K -->|Success| L["Finalize with fencing validation"]
-    K -->|Retryable failure| M["Schedule retry"]
-    K -->|Permanent failure| N["Dead-letter handling"]
-
-    M --> O["Delayed-job promotion"]
-    O --> G
-
-    L --> P["Completed"]
-    N --> Q["Dead-lettered"]
-
-    classDef start fill:#450A0A,stroke:#F87171,color:#FFFFFF
-    classDef process fill:#7F1D1D,stroke:#EF4444,color:#FFFFFF
-    classDef decision fill:#27272A,stroke:#F87171,color:#FFFFFF
-    classDef success fill:#14532D,stroke:#4ADE80,color:#FFFFFF
-    classDef failure fill:#7F1D1D,stroke:#FCA5A5,color:#FFFFFF
-
-    class A,B,C,D,E,F,G,H,I,J process
-    class K decision
-    class L,P success
-    class M,O,N,Q failure
-```
+| Decision | Engineering rationale |
+|:---|:---|
+| `FOR UPDATE SKIP LOCKED` | Concurrent workers skip rows already locked by another transaction |
+| `lease_epoch` and `lease_token` | Protect against stale execution ownership |
+| Transactional outbox | Persist job creation and event publication intent atomically |
+| Redis Pub/Sub | Reduce idle-worker wake-up latency |
+| Polling fallback | Preserve eventual job discovery when notifications are lost |
+| PostgreSQL-authoritative state | Avoid depending on volatile broker state for job correctness |
+| At-least-once execution | Make recovery possible without falsely promising exactly-once external side effects |
 
 ---
 
-## ⚙️ Distributed Systems Engineering
+## 🛡 Failure Handling & Reliability
 
-### 1. PostgreSQL-Authoritative Job Claiming
+Reliable background processing is not simply about starting a job. It is about maintaining correct ownership and state when execution does not go as planned.
 
-Workers claim jobs through PostgreSQL using:
+### Worker ownership
 
-```sql
-FOR UPDATE SKIP LOCKED
-```
-
-This allows multiple workers to compete for available jobs without blocking each other on rows already claimed by another transaction.
-
-The database remains the authoritative source of execution state.
-
-### 2. Transactional Outbox
-
-Job creation and its corresponding outbox event are persisted in the same PostgreSQL transaction.
+A worker's lease is time-bounded and periodically renewed.
 
 ```text
-BEGIN TRANSACTION
-
-    INSERT INTO jobs (...)
-    INSERT INTO outbox_events (...)
-
-COMMIT
+Worker A claims job
+       |
+       v
+Lease established
+       |
+       v
+Periodic renewal
+       |
+       +------ Renewal succeeds
+       |              |
+       |              v
+       |        Continue execution
+       |
+       +------ Renewal fails
+                      |
+                      v
+              Ownership becomes invalid
+                      |
+                      v
+              Recovery / reclamation
 ```
 
-This prevents a committed job from being separated from its durable publication event due to a process crash between independent writes.
+### Recovery behavior
 
-The scheduler dispatches pending events and handles expired processing claims.
+| Failure scenario | Expected behavior |
+|:---|:---|
+| Worker process crashes | Lease expires and work becomes eligible for recovery |
+| Redis becomes unavailable | Polling continues to discover jobs |
+| Wake-up signal is missed | Fallback polling discovers available work |
+| Worker loses lease | Stale execution cannot finalize successfully |
+| Job handler fails | Retry policy determines the next action |
+| Retry limit is exhausted | Job enters dead-letter handling |
+| Scheduler process restarts | Durable database state supports recovery |
 
-### 3. Redis Worker Wake-up
+### Delivery semantics
 
-Redis Pub/Sub is used to notify idle workers that work may be available.
+RunWeave provides at-least-once execution semantics.
 
-```text
-Job committed
-     |
-     v
-Outbox / API publishes signal
-     |
-     v
-Redis Pub/Sub
-     |
-     v
-Idle workers wake up
-     |
-     v
-PostgreSQL job claim
-```
+A worker may perform an external side effect and crash before recording success. Recovery can then execute the job again.
 
-The notification is deliberately best-effort.
+Fencing protects RunWeave's database state. It does not automatically make arbitrary external systems exactly-once.
 
-If Redis is unavailable or a worker misses a signal, fallback polling ensures that available jobs can still be discovered.
-
-### 4. Fenced Worker Leases
-
-A worker's execution ownership is protected by renewable leases and monotonically increasing fencing epochs.
-
-This prevents an outdated worker from finalizing a job after ownership has been reclaimed.
-
-The important distinction:
-
-- A lease establishes time-bounded ownership.
-- Renewal keeps valid ownership alive.
-- A fencing epoch distinguishes newer ownership from older ownership.
-- Finalization validates ownership before persisting terminal state.
-
-### 5. Execution Persistence Optimization
-
-Execution lifecycle persistence is optimized to reduce unnecessary database overhead.
-
-- Normal execution logs are buffered and batch-persisted.
-- Warning and error logs can be flushed immediately.
-- New execution entities use direct insertion semantics rather than unnecessary merge reads.
-- Initial synchronous lease-renewal overhead was removed while periodic fenced renewal remains.
-
-### 6. At-Least-Once Execution Semantics
-
-RunWeave uses at-least-once execution semantics.
-
-A worker can perform an external side effect and crash before successfully recording completion. The system cannot universally determine whether the external operation succeeded.
-
-Therefore, external handlers require appropriate idempotency mechanisms.
-
-**Exactly-once external side effects are not guaranteed.**
+Webhook receivers should deduplicate requests using the supplied `X-RunWeave-Idempotency-Key` mechanism where supported.
 
 ---
 
-\<a id="performance-engineering">\</a>
+<a id="performance-engineering"></a>
 
-## 📊 Performance Engineering
+## 📈 Performance Engineering
 
-RunWeave includes a repeatable benchmark framework to measure submission throughput, execution throughput, and submit-to-start latency.
+RunWeave includes a repeatable benchmark framework to measure job submission throughput, execution throughput, and submit-to-start latency.
 
-### Benchmark Configuration
+### Benchmark environment
 
-| Parameter                            | Configuration                                      |
-| :----------------------------------- | :------------------------------------------------- |
-| Jobs per repetition                  | 1,000                                              |
-| Repetitions per worker configuration | 3                                                  |
-| Worker configurations                | 1, 2, 4                                            |
-| Total jobs per benchmark suite       | 9,000                                              |
-| Benchmark environment                | Single host                                        |
-| Execution workload                   | Saturated zero-delay job burst                     |
-| Primary measurements                 | Submission TPS, execution TPS, p50 and p99 latency |
+| Parameter | Configuration |
+|:---|:---|
+| Processor | AMD Ryzen 7 7730U |
+| Memory | 7.5 GiB |
+| Jobs per run | 1,000 |
+| Repetitions per worker setting | 3 |
+| Worker configurations | 1, 2, 4 |
+| Total jobs per suite | 9,000 |
+| Workload | `DATA_SYNC` benchmark workload |
+| Environment | Single host |
 
-### Execution Throughput
+### Execution throughput
 
-\<text align="center">All throughput values are jobs per second.\</text>
-
-| Workers | Baseline | Redis Wake-up | Database Optimizations |
-| ------: | -------: | ------------: | ---------------------: |
-|       1 |    96.26 |         97.36 |             **103.17** |
-|       2 |   133.59 |        129.00 |             **154.14** |
-|       4 |   138.19 |        141.26 |             **159.21** |
-
-### Submit-to-Start Latency — p50
-
-\<text align="center">Lower is better. Values in milliseconds.\</text>
+<text align="center">Higher is better · Jobs per second</text>
 
 | Workers | Baseline | Redis Wake-up | Database Optimizations |
-| ------: | -------: | ------------: | ---------------------: |
-|       1 |  5785.32 |       5226.07 |            **4853.82** |
-|       2 |  3548.52 |       3545.12 |            **2891.64** |
-|       4 |  3072.80 |       2762.19 |            **2368.31** |
+|---:|---:|---:|---:|
+| 1 | 96.26 | 97.36 | **103.17** |
+| 2 | 133.59 | 129.00 | **154.14** |
+| 4 | 138.19 | 141.26 | **159.21** |
 
-### Submit-to-Start Latency — p99
+### p99 submit-to-start latency
 
-\<text align="center">Lower is better. Values in milliseconds.\</text>
+<text align="center">Lower is better · Milliseconds</text>
 
 | Workers | Baseline | Redis Wake-up | Database Optimizations |
-| ------: | -------: | ------------: | ---------------------: |
-|       1 |  9182.31 |       8119.17 |            **7570.14** |
-|       2 |  5725.69 |       5632.46 |            **4664.76** |
-|       4 |  4569.20 |       3848.47 |            **3389.90** |
+|---:|---:|---:|---:|
+| 1 | 9182.31 | 8119.17 | **7570.14** |
+| 2 | 5725.69 | 5632.46 | **4664.76** |
+| 4 | 4569.20 | 3848.47 | **3389.90** |
 
-### Measured Improvements
+### Measured improvements
 
-\<grid>
-\<grid-item>
-\<box border radius="lg" padding={3} gap={1}>
-\<text color="secondary" weight="medium" size="xs">2-WORKER THROUGHPUT\</text>
-\<title color="success" size="2xl" tabularNums>+15.38%\</title>
-\<text color="secondary" size="xs">Compared with baseline\</text>
-\</box>
-\</grid-item>
-\<grid-item>
-\<box border radius="lg" padding={3} gap={1}>
-\<text color="secondary" weight="medium" size="xs">4-WORKER THROUGHPUT\</text>
-\<title color="success" size="2xl" tabularNums>+15.22%\</title>
-\<text color="secondary" size="xs">Compared with baseline\</text>
-\</box>
-\</grid-item>
-\<grid-item>
-\<box border radius="lg" padding={3} gap={1}>
-\<text color="secondary" weight="medium" size="xs">4-WORKER p99 LATENCY\</text>
-\<title color="success" size="2xl" tabularNums>-25.81%\</title>
-\<text color="secondary" size="xs">Compared with baseline\</text>
-\</box>
-\</grid-item>
-\</grid>
+<div align="center">
 
-### What the Results Tell Us
+<table>
+<tr>
+<td width="33%" align="center">
 
-- Database execution optimizations produced the strongest measured throughput improvement.
-- Two workers achieved approximately 1.49× the execution throughput of one worker in the optimized configuration.
-- Four workers achieved approximately 1.54× the throughput of one worker.
-- Moving from two to four workers improved throughput by only 3.29%.
-- Additional concurrency therefore showed diminishing returns, suggesting contention around shared database resources and other single-host bottlenecks.
+### +15.38%
 
-The optimizations were introduced together. These measurements do not isolate the individual causal contribution of each optimization.
+**Execution throughput**
 
-### Benchmark Methodology and Limitations
+<sub>Two workers vs baseline</sub>
 
-These are controlled engineering benchmarks, not production-scale performance claims.
+</td>
+<td width="33%" align="center">
 
-- All services and the benchmark driver shared one host.
-- Initial cold/JIT warm-up affected the first repetition.
-- Jobs were submitted as a saturated zero-delay workload.
+### +15.22%
+
+**Execution throughput**
+
+<sub>Four workers vs baseline</sub>
+
+</td>
+<td width="33%" align="center">
+
+### -25.81%
+
+**p99 latency**
+
+<sub>Four workers vs baseline</sub>
+
+</td>
+</tr>
+</table>
+
+</div>
+
+### Performance interpretation
+
+The results show that database execution optimizations produced the strongest measured improvement.
+
+However, increasing concurrency does not produce linear scaling:
+
+- Two workers deliver approximately 1.49× the execution throughput of one worker in the optimized configuration.
+- Four workers deliver approximately 1.54× the throughput of one worker.
+- Increasing from two workers to four workers improves throughput by only 3.29%.
+
+This indicates diminishing returns under the tested workload, with shared PostgreSQL resources and single-host contention likely contributing to the bottleneck.
+
+Redis wake-ups primarily improve worker responsiveness. They should not be represented as a guaranteed throughput multiplier.
+
+### Benchmark transparency
+
+These results are controlled engineering measurements, not production-scale claims.
+
+- All application services and the benchmark driver share one host.
+- The workload is a saturated burst of jobs.
+- Initial cold/JIT warm-up affects the first repetition.
 - Worker configurations were tested in a fixed order.
-- The benchmark environment does not represent a multi-node production deployment.
+- The three database optimizations were shipped together, so individual causal contributions cannot be isolated.
 
-All 9,000 jobs in each reported suite completed, with zero failed, incomplete, or timed-out jobs.
+All 9,000 jobs in each reported benchmark suite completed, with zero failures, incomplete jobs, or timeouts.
 
-Detailed methodology and raw benchmark artifacts are documented in [`docs/benchmarks.md`](docs/benchmarks.md).
+For full methodology and raw results, see [`docs/benchmarks.md`](docs/benchmarks.md).
 
 ---
 
-\<a id="technology-stack">\</a>
+<a id="technology-stack"></a>
 
 ## 🛠 Technology Stack
 
-\<div align="center">
+<div align="center">
 
 ### Backend Engineering
 
-\<img src="[https://skillicons.dev/icons?i=java,spring&theme=dark](https://skillicons.dev/icons?i=java,spring\&theme=dark)" alt="Java and Spring"/>
+<img src="https://skillicons.dev/icons?i=java,spring&theme=dark" alt="Java and Spring"/>
 
-\<br/>
+<br/>
 
-\<img src="[https://img.shields.io/badge/Java-21-DC2626?style=for-the-badge&logo=openjdk&logoColor=white](https://img.shields.io/badge/Java-21-DC2626?style=for-the-badge\&logo=openjdk\&logoColor=white)" alt="Java 21"/>
-\<img src="[https://img.shields.io/badge/Spring_Boot-3.4-991B1B?style=for-the-badge&logo=springboot&logoColor=white](https://img.shields.io/badge/Spring_Boot-3.4-991B1B?style=for-the-badge\&logo=springboot\&logoColor=white)" alt="Spring Boot"/>
+<img src="https://img.shields.io/badge/Java-21-1D4ED8?style=for-the-badge&logo=openjdk&logoColor=white" alt="Java 21"/>
+<img src="https://img.shields.io/badge/Spring_Boot-3.4-0E7490?style=for-the-badge&logo=springboot&logoColor=white" alt="Spring Boot"/>
 
-### Persistence & Coordination
+### Data & Coordination
 
-\<img src="[https://skillicons.dev/icons?i=postgres,redis&theme=dark](https://skillicons.dev/icons?i=postgres,redis\&theme=dark)" alt="PostgreSQL and Redis"/>
+<img src="https://skillicons.dev/icons?i=postgres,redis&theme=dark" alt="PostgreSQL and Redis"/>
 
-### Frontend
+### Frontend Engineering
 
-\<img src="[https://skillicons.dev/icons?i=react,ts,vite,html,css&theme=dark](https://skillicons.dev/icons?i=react,ts,vite,html,css\&theme=dark)" alt="Frontend Stack"/>
+<img src="https://skillicons.dev/icons?i=react,ts,vite&theme=dark" alt="React TypeScript Vite"/>
 
 ### Infrastructure & Tooling
 
-\<img src="[https://skillicons.dev/icons?i=docker,git,github,python,maven&theme=dark](https://skillicons.dev/icons?i=docker,git,github,python,maven\&theme=dark)" alt="Infrastructure and Tooling"/>
+<img src="https://skillicons.dev/icons?i=docker,git,github,python&theme=dark" alt="Docker Git Python"/>
 
-\</div>
+</div>
 
-| Technology      | Responsibility                          |
-| :-------------- | :-------------------------------------- |
-| Java 21         | Backend implementation                  |
-| Spring Boot 3.4 | REST API and application services       |
-| Spring Security | Authentication and authorization        |
-| PostgreSQL 16   | Durable relational storage              |
-| Redis 7         | Worker coordination and wake-up signals |
-| React           | Frontend interface                      |
-| TypeScript      | Typed frontend development              |
-| Vite            | Frontend build tooling                  |
-| Docker Compose  | Multi-service development environment   |
-| Maven           | Backend dependency and build management |
-| Python          | Benchmark and testing utilities         |
-| Micrometer      | Application metrics                     |
+| Layer | Technologies |
+|:---|:---|
+| Backend | Java 21, Spring Boot 3.4, Spring Security, JPA |
+| Database | PostgreSQL 16 |
+| Coordination | Redis 7 |
+| Frontend | React 18, TypeScript, Vite, Tailwind CSS, TanStack Query |
+| Infrastructure | Docker Compose, Nginx |
+| Testing | JUnit 5, Mockito, Testcontainers, Vitest, Testing Library, MSW |
+| Build & Automation | Maven, npm, GitHub Actions |
+| Reporting | PDFBox, CSV, JSON |
 
 ---
 
-## 🧪 Testing & Reliability
+## 🧪 Testing & Quality Assurance
 
-RunWeave uses automated testing across backend services, integration boundaries, frontend behavior, and benchmark utilities.
+RunWeave uses automated tests across backend services, integration boundaries, frontend behavior, and benchmark utilities.
 
-### Previously Reported Validation Results
+### Previously reported validation
 
-\<table>
-\<tr>
-\<td width="33%" align="center">
+<table>
+<tr>
+<td width="33%" align="center">
 
 ### 360
 
 **Backend Tests**
 
-\<sub>Passed\</sub>
+<sub>Passed</sub>
 
-\</td>
-\<td width="33%" align="center">
+</td>
+<td width="33%" align="center">
 
 ### 71
 
 **Frontend Tests**
 
-\<sub>Passed\</sub>
+<sub>Passed</sub>
 
-\</td>
-\<td width="33%" align="center">
+</td>
+<td width="33%" align="center">
 
 ### 22
 
 **Python Tests**
 
-\<sub>Passed\</sub>
+<sub>Passed</sub>
 
-\</td>
-\</tr>
-\</table>
+</td>
+</tr>
+</table>
 
-| Validation                   | Reported Result                                   |
-| :--------------------------- | :------------------------------------------------ |
-| Backend `mvn verify`         | 360 tests passed, 0 failures, 0 errors, 0 skipped |
-| Frontend typecheck           | Passed                                            |
-| Frontend lint                | 0 errors, 4 pre-existing warnings                 |
-| Frontend tests               | 71 passed                                         |
-| Frontend production build    | Passed                                            |
-| Python syntax compilation    | Passed                                            |
-| Python unit tests            | 22 passed                                         |
-| Docker Compose configuration | Passed                                            |
-| Git whitespace validation    | Passed                                            |
+| Validation | Reported result |
+|:---|:---|
+| Backend `mvn verify` | 360 tests passed, 0 failures, 0 errors, 0 skipped |
+| Frontend typecheck | Passed |
+| Frontend lint | 0 errors, 4 pre-existing warnings |
+| Frontend tests | 71 passed |
+| Frontend production build | Passed |
+| Python syntax compilation | Passed |
+| Python tests | 22 passed |
+| Docker Compose configuration | Passed |
+| Git whitespace validation | Passed |
 
 These are previously reported local validation results, not a claim that every check has just been rerun.
 
-### Reliability Testing
+### Reliability scenarios covered
 
-Automated tests cover important execution and recovery scenarios, including:
-
-- PostgreSQL job claiming and concurrency.
-- Outbox dispatch and recovery.
+- Concurrent PostgreSQL job claiming.
+- Transactional outbox dispatch and recovery.
 - Worker lease reclamation.
-- Stale worker fencing.
+- Fencing and stale-worker protection.
 - Redis wake-up resilience.
 - Worker shutdown and deferred cleanup.
 - Webhook execution and idempotency-related behavior.
 
-**The live 10,000-job chaos experiment is still pending.** No successful large-scale fault-injection result is claimed here.
+**Large-scale chaos validation:** The 10,000-job worker-kill and Redis-restart experiment remains pending. No successful live chaos-test result is claimed.
 
 ---
 
-## 🛡 Engineering Decisions & Trade-offs
-
-| Design Decision               | Why It Matters                                                                     |
-| :---------------------------- | :--------------------------------------------------------------------------------- |
-| PostgreSQL as source of truth | Durable state and transactional guarantees                                         |
-| `SKIP LOCKED` claiming        | Concurrent workers can claim independent jobs                                      |
-| Transactional outbox          | Job creation and event publication intent remain consistent                        |
-| Redis Pub/Sub                 | Reduces idle-worker polling delay                                                  |
-| Polling fallback              | Protects against lost wake-up signals                                              |
-| Fenced leases                 | Prevents stale ownership from finalizing jobs                                      |
-| At-least-once execution       | Supports recovery without promising impossible universal exactly-once side effects |
-| Bounded concurrency           | Controls worker resource consumption                                               |
-| Batched log persistence       | Reduces normal execution logging overhead                                          |
-
----
+<a id="getting-started"></a>
 
 ## 🚀 Getting Started
 
@@ -709,20 +708,18 @@ Automated tests cover important execution and recovery scenarios, including:
 
 - Java 21
 - Maven
-- Docker Engine and Docker Compose
+- Docker Engine
+- Docker Compose v2
 - Node.js and npm
-- Git
 
-### 01 — Clone the Repository
+### 01 — Clone the repository
 
 ```bash
 git clone https://github.com/rrrrram-bit/runweave.git
 cd runweave
 ```
 
-### 02 — Configure Environment
-
-Create the environment file:
+### 02 — Configure environment variables
 
 **Linux / WSL**
 
@@ -736,44 +733,44 @@ cp .env.example .env
 Copy-Item .env.example .env
 ```
 
-Configure the required database password and JWT secret in `.env`.
+Configure the required database passwords and JWT secret.
 
-Do not commit real secrets.
+Never commit real credentials or secrets.
 
-### 03 — Start the Application
+### 03 — Start the services
 
 ```bash
 docker compose up --build -d
 ```
 
-Check service status:
+Inspect service status:
 
 ```bash
 docker compose ps
 ```
 
-View logs:
+Inspect application logs:
 
 ```bash
 docker compose logs -f
 ```
 
-### 04 — Verify Application Health
+### 04 — Verify application health
 
 ```bash
 curl http://localhost:8080/actuator/health
 ```
 
-Use the configured web port to access the frontend.
+Open the configured frontend port in your browser.
 
-### 05 — Backend Development
+### 05 — Run backend tests
 
 ```bash
 cd backend
 mvn verify
 ```
 
-### 06 — Frontend Development
+### 06 — Run frontend development server
 
 ```bash
 cd frontend
@@ -781,7 +778,7 @@ npm ci
 npm run dev
 ```
 
-### 07 — Frontend Verification
+### 07 — Verify frontend
 
 ```bash
 npm run typecheck
@@ -790,7 +787,7 @@ npm test
 npm run build
 ```
 
-### 08 — Python Utilities and Tests
+### 08 — Run Python tests
 
 From the repository root:
 
@@ -798,7 +795,7 @@ From the repository root:
 python3 -m unittest discover -s scripts -p "test_*.py" -v
 ```
 
-### 09 — Stop Services
+### 09 — Stop the services
 
 ```bash
 docker compose down
@@ -806,59 +803,71 @@ docker compose down
 
 This stops the containers without removing named volumes.
 
-For full configuration details, see [`.env.example`](.env.example) and [`docker-compose.yml`](docker-compose.yml).
+For environment details, see [`.env.example`](.env.example) and [`docker-compose.yml`](docker-compose.yml).
 
 ---
 
-## 📚 Documentation
+## 🔌 Main API Endpoints
 
-The architecture and implementation details are maintained separately from this overview.
+| Method | Endpoint | Purpose |
+|:---|:---|:---|
+| `POST` | `/api/v1/auth/login` | Authenticate a user |
+| `POST` | `/api/v1/jobs` | Submit a job |
+| `GET` | `/api/v1/jobs/{jobId}/executions` | Retrieve execution history |
+| `POST` | `/api/v1/schedules` | Create a recurring schedule |
+| `GET` | `/api/v1/jobs/{jobId}/artifacts` | List generated artifacts |
+| `POST` | `/api/v1/dlq/{dlqId}/replay` | Replay a dead-letter job |
 
-| Document                                                        | Description                               |
-| :-------------------------------------------------------------- | :---------------------------------------- |
-| [System Architecture](docs/architecture/system-architecture.md) | Service boundaries and architecture       |
-| [Database Design](docs/architecture/database-design.md)         | Relational schema and persistence         |
-| [API Specification](docs/architecture/api-specification.md)     | REST endpoints and API contracts          |
-| [Job Lifecycle](docs/architecture/job-lifecycle.md)             | Job state transitions and execution       |
-| [Technical Decisions](docs/architecture/technical-decisions.md) | Design rationale and trade-offs           |
-| [Benchmark Results](docs/benchmarks.md)                         | Methodology and measured performance      |
-| [Crash Recovery Testing](docs/testing/crash-recovery-e2e.md)    | Recovery testing procedures               |
-| [Chaos Failure Testing](docs/testing/chaos-failure-test.md)     | Failure-injection harness and methodology |
+See the [API specification](docs/architecture/api-specification.md) for the complete endpoint contracts.
 
 ---
 
-## ⚠️ Known Limitations
+## 📚 Technical Documentation
 
-A reliable system should document what it cannot guarantee.
+| Document | Description |
+|:---|:---|
+| [System Architecture](docs/architecture/system-architecture.md) | Overall architecture and service boundaries |
+| [Database Design](docs/architecture/database-design.md) | Database schema and persistence design |
+| [API Specification](docs/architecture/api-specification.md) | API contracts and endpoints |
+| [Job Lifecycle](docs/architecture/job-lifecycle.md) | Execution states and transitions |
+| [Technical Decisions](docs/architecture/technical-decisions.md) | Architectural trade-offs |
+| [Benchmark Results](docs/benchmarks.md) | Performance methodology and results |
+| [Crash Recovery](docs/testing/crash-recovery-e2e.md) | Crash recovery procedures |
+| [Chaos Testing](docs/testing/chaos-failure-test.md) | Failure-injection test methodology |
 
-1. **At-least-once execution:** External side effects can be repeated when a worker crashes after performing an operation but before recording completion.
-2. **Single-host benchmarks:** Reported throughput measurements do not establish multi-node production scalability.
-3. **Database contention:** Increasing worker count does not produce linear execution throughput.
-4. **Simulated workloads:** The benchmark workload does not represent every real-world job handler.
-5. **Failure validation:** The planned 10,000-job live chaos experiment has not yet been completed.
-6. **Deployment hardening:** Public deployment still requires the planned restricted demo, HTTPS configuration, and operational secret management.
+---
+
+## ⚠️ Limitations & Engineering Trade-offs
+
+A reliable system should be explicit about what it does not guarantee.
+
+1. **At-least-once execution:** A handler may execute more than once if a worker crashes after an external side effect but before recording completion.
+2. **External idempotency:** Fencing protects database state, not arbitrary external systems. Webhook receivers should deduplicate requests.
+3. **Single PostgreSQL primary:** Shared database resources limit scaling as worker concurrency increases.
+4. **Local artifact storage:** Multi-host deployment requires shared or object-based artifact storage.
+5. **Single-host benchmarks:** Current benchmark results do not establish multi-node production scalability.
+6. **Live fault injection:** The 10,000-job chaos experiment has not yet been completed.
+7. **Production deployment:** HTTPS termination and deployment-specific hardening remain deployment responsibilities.
 
 ---
 
 ## 🗺 Roadmap
 
-The next engineering improvements focus on validating reliability under real failures and improving deployment readiness.
-
-- [ ] Execute the 10,000-job worker-kill and Redis-restart experiment.
-- [ ] Measure lost jobs, duplicate executions, duplicate side effects, and recovery time.
-- [ ] Publish a restricted public demo with enforced backend limits.
+- [ ] Complete the 10,000-job worker-kill and Redis-restart experiment.
+- [ ] Quantify lost jobs, duplicate executions, duplicate side effects, and recovery time.
+- [ ] Publish a restricted public demo with enforced safety limits.
 - [ ] Document secure OCI Compose deployment and HTTPS.
-- [ ] Improve production operational hardening.
 - [ ] Add OpenTelemetry distributed tracing.
-- [ ] Publish application screenshots and an architecture walkthrough.
+- [ ] Improve production deployment hardening.
+- [ ] Publish dashboard, execution-detail, and worker-monitoring screenshots.
 
 ---
 
-## 🤝 Contributing & Feedback
+## 🤝 Feedback & Contributions
 
-Suggestions, reproducible bug reports, and engineering discussions are welcome.
+Technical feedback, reproducible bug reports, and architectural suggestions are welcome.
 
-When reporting an issue, include:
+When opening an issue, include:
 
 - A clear description of the problem.
 - Steps to reproduce it.
@@ -866,68 +875,71 @@ When reporting an issue, include:
 - Relevant sanitized logs.
 - Environment details.
 
-Please do not include credentials, access tokens, or private user data.
+Never include credentials, access tokens, or sensitive user data.
 
-\<div align="center">
+<div align="center">
 
-\<a href="[https://github.com/rrrrram-bit/runweave/issues/new](https://github.com/rrrrram-bit/runweave/issues/new)">   \<img src="[https://img.shields.io/badge/REPORT_A_BUG-DC2626?style=for-the-badge&logo=github&logoColor=white](https://img.shields.io/badge/REPORT_A_BUG-DC2626?style=for-the-badge\&logo=github\&logoColor=white)" alt="Report a Bug"/> \</a> \<a href="[https://github.com/rrrrram-bit/runweave/issues](https://github.com/rrrrram-bit/runweave/issues)">   \<img src="[https://img.shields.io/badge/OPEN_ISSUES-18181B?style=for-the-badge&logo=github&logoColor=white](https://img.shields.io/badge/OPEN_ISSUES-18181B?style=for-the-badge\&logo=github\&logoColor=white)" alt="Open Issues"/> \</a>
+<a href="https://github.com/rrrrram-bit/runweave/issues/new">
+<img src="https://img.shields.io/badge/REPORT_A_BUG-1D4ED8?style=for-the-badge&logo=github&logoColor=white" alt="Report a Bug"/>
+</a>
+<a href="https://github.com/rrrrram-bit/runweave/issues">
+<img src="https://img.shields.io/badge/SUGGEST_AN_IMPROVEMENT-172554?style=for-the-badge&logo=github&logoColor=white" alt="Suggest an Improvement"/>
+</a>
 
-\</div>
-
----
-
-## 📈 Repository Insights
-
-\<div align="center">
-
-\<img src="[https://img.shields.io/github/commit-activity/m/rrrrram-bit/runweave?style=for-the-badge&color=DC2626](https://img.shields.io/github/commit-activity/m/rrrrram-bit/runweave?style=for-the-badge\&color=DC2626)" alt="Commit Activity"/>
-\<img src="[https://img.shields.io/github/languages/count/rrrrram-bit/runweave?style=for-the-badge&color=991B1B](https://img.shields.io/github/languages/count/rrrrram-bit/runweave?style=for-the-badge\&color=991B1B)" alt="Languages"/>
-\<img src="[https://img.shields.io/github/languages/top/rrrrram-bit/runweave?style=for-the-badge&color=7F1D1D](https://img.shields.io/github/languages/top/rrrrram-bit/runweave?style=for-the-badge\&color=7F1D1D)" alt="Primary Language"/>
-
-\<br/>\<br/>
-
-\<img src="[https://img.shields.io/github/issues/rrrrram-bit/runweave?style=flat-square&color=DC2626](https://img.shields.io/github/issues/rrrrram-bit/runweave?style=flat-square\&color=DC2626)" alt="Open Issues"/>
-\<img src="[https://img.shields.io/github/issues-closed/rrrrram-bit/runweave?style=flat-square&color=991B1B](https://img.shields.io/github/issues-closed/rrrrram-bit/runweave?style=flat-square\&color=991B1B)" alt="Closed Issues"/>
-\<img src="[https://img.shields.io/github/issues-pr/rrrrram-bit/runweave?style=flat-square&color=B91C1C](https://img.shields.io/github/issues-pr/rrrrram-bit/runweave?style=flat-square\&color=B91C1C)" alt="Pull Requests"/>
-
-\<br/>\<br/>
-
-[Explore Commit History](https://github.com/rrrrram-bit/runweave/commits/main) ·
-[Explore Contributors](https://github.com/rrrrram-bit/runweave/graphs/contributors) ·
-[Browse Source Code](https://github.com/rrrrram-bit/runweave)
-
-\</div>
+</div>
 
 ---
 
-\<div align="center">
+## 📊 Repository Insights
 
-\<img src="[https://readme-typing-svg.demolab.com?font=Outfit&weight=700&size=27&duration=3500&pause=1500&color=F87171&center=true&vCenter=true&repeat=true&width=850&height=55&lines=RELIABLE+EXECUTION.;DISTRIBUTED+BY+DESIGN.;ENGINEERED+FOR+RECOVERY](https://readme-typing-svg.demolab.com?font=Outfit\&weight=700\&size=27\&duration=3500\&pause=1500\&color=F87171\&center=true\&vCenter=true\&repeat=true\&width=850\&height=55\&lines=RELIABLE+EXECUTION.;DISTRIBUTED+BY+DESIGN.;ENGINEERED+FOR+RECOVERY)." alt="RunWeave Philosophy"/>
+<div align="center">
+
+<img src="https://img.shields.io/github/commit-activity/m/rrrrram-bit/runweave?style=for-the-badge&color=1D4ED8" alt="Commit Activity"/>
+<img src="https://img.shields.io/github/languages/count/rrrrram-bit/runweave?style=for-the-badge&color=0891B2" alt="Languages"/>
+<img src="https://img.shields.io/github/languages/top/rrrrram-bit/runweave?style=for-the-badge&color=172554" alt="Primary Language"/>
+
+<br/><br/>
+
+<img src="https://img.shields.io/github/issues/rrrrram-bit/runweave?style=flat-square&color=1D4ED8" alt="Open Issues"/>
+<img src="https://img.shields.io/github/issues-closed/rrrrram-bit/runweave?style=flat-square&color=0891B2" alt="Closed Issues"/>
+<img src="https://img.shields.io/github/issues-pr/rrrrram-bit/runweave?style=flat-square&color=0E7490" alt="Pull Requests"/>
+
+<br/><br/>
+
+[Commit History](https://github.com/rrrrram-bit/runweave/commits/main) ·
+[Contributors](https://github.com/rrrrram-bit/runweave/graphs/contributors) ·
+[Source Code](https://github.com/rrrrram-bit/runweave)
+
+</div>
+
+---
+
+<div align="center">
+
+<img src="https://readme-typing-svg.demolab.com?font=Outfit&weight=700&size=28&duration=3500&pause=1400&color=38BDF8&center=true&vCenter=true&repeat=true&width=850&height=55&lines=CLAIM+SAFELY.;EXECUTE+CONCURRENTLY.;RECOVER+AUTOMATICALLY.;ENGINEERED+FOR+FAILURE." alt="RunWeave Engineering Philosophy"/>
 
 ### RUNWEAVE
 
-**Reliable Execution. Distributed by Design.**
+**Distributed Execution. Engineered for Reliability.**
 
-*Built to coordinate work. Engineered to survive failure.*
+*Persist the work. Coordinate the workers. Recover from failure.*
 
-\<br/>
+<br/>
 
-\<a href="[https://github.com/rrrrram-bit/runweave](https://github.com/rrrrram-bit/runweave)">Source Code\</a>
- · 
-\<a href="[https://github.com/rrrrram-bit/runweave/issues](https://github.com/rrrrram-bit/runweave/issues)">Feedback\</a>
- · 
-\<a href="docs/architecture/system-architecture.md">Architecture\</a>
+<a href="https://github.com/rrrrram-bit/runweave">Source Code</a>
+&nbsp;·&nbsp;
+<a href="https://github.com/rrrrram-bit/runweave/issues">Feedback</a>
+&nbsp;·&nbsp;
+<a href="docs/architecture/system-architecture.md">Architecture</a>
 
-\<br/>\<br/>
+<br/><br/>
 
-\<sub>Designed and engineered as a distributed systems project.\</sub>
+<sub>Designed and engineered by Ram.</sub>
 
-\<img src="[https://capsule-render.vercel.app/api?type=waving&color=0:09090B,35:450A0A,70:991B1B,100\:DC2626&height=130&section=footer](https://capsule-render.vercel.app/api?type=waving\&color=0:09090B,35:450A0A,70:991B1B,100\:DC2626\&height=130\&section=footer)" width="100%" alt="RunWeave Footer"/>
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:070B18,30:172554,65:1D4ED8,100:06B6D4&height=130&section=footer" width="100%" alt="RunWeave Footer"/>
 
-\</div>
+</div>
 
-\<!-- ============================================================ -->
-
-\<!--                    END OF RUNWEAVE README                    -->
-
-\<!-- ============================================================ -->
+<!-- ============================================================ -->
+<!--                    END OF RUNWEAVE README                    -->
+<!-- ============================================================ -->
