@@ -21,10 +21,12 @@ Thumbs.db
 .env.*
 !.env.example
 !**/.env.example
+!.env.chaos.example
 *.tsbuildinfo
 
-# Benchmark outputs
+# Benchmark and chaos outputs
 benchmark-results/
+chaos-results/
 
 # Python
 __pycache__/

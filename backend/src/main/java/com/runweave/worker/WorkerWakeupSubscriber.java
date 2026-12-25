@@ -19,6 +19,8 @@ import org.springframework.stereotype.Component;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -42,9 +44,12 @@ public class WorkerWakeupSubscriber implements SmartLifecycle, DisposableBean {
     private final WorkerPoller workerPoller;
     private final RedisMessageListenerContainer container;
     private final ExecutorService listenerExecutor;
+    private final ScheduledExecutorService recoveryExecutor;
     private final Counter wakeupReceivedCounter;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean destroyed = new AtomicBoolean(false);
+    private final Object lifecycleLock = new Object();
+    private ScheduledFuture<?> recoveryFuture;
 
     @Autowired
     public WorkerWakeupSubscriber(RedisConnectionFactory connectionFactory,
@@ -59,6 +64,11 @@ public class WorkerWakeupSubscriber implements SmartLifecycle, DisposableBean {
 
         this.listenerExecutor = Executors.newCachedThreadPool(runnable -> {
             Thread t = new Thread(runnable, "worker-wakeup-sub");
+            t.setDaemon(true);
+            return t;
+        });
+        this.recoveryExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread t = new Thread(runnable, "worker-wakeup-recovery");
             t.setDaemon(true);
             return t;
         });
@@ -95,11 +105,76 @@ public class WorkerWakeupSubscriber implements SmartLifecycle, DisposableBean {
         if (!running.compareAndSet(false, true)) {
             return;
         }
-        try {
-            container.start();
-            log.info("WorkerWakeupSubscriber subscribed to Redis channel {}", RedisKeys.WORKER_WAKEUP_CHANNEL);
-        } catch (RuntimeException ex) {
-            log.warn("Failed to start Redis wake-up subscriber (fallback polling active): {}", ex.getMessage());
+        synchronized (lifecycleLock) {
+            if (destroyed.get()) {
+                running.set(false);
+                return;
+            }
+            try {
+                container.start();
+                if (container.isListening()) {
+                    log.info("WorkerWakeupSubscriber subscribed to Redis channel {}", RedisKeys.WORKER_WAKEUP_CHANNEL);
+                } else {
+                    log.warn("Redis wake-up subscriber started but is not yet listening; scheduling background recovery");
+                    scheduleStartupRecoveryLocked();
+                }
+            } catch (RuntimeException ex) {
+                log.warn("Failed to start Redis wake-up subscriber (fallback polling active; scheduling recovery): {}",
+                        ex.getMessage());
+                scheduleStartupRecoveryLocked();
+            }
+        }
+    }
+
+    private void scheduleStartupRecoveryLocked() {
+        if (destroyed.get() || !running.get()) {
+            return;
+        }
+        if (recoveryFuture != null && !recoveryFuture.isDone()) {
+            return;
+        }
+        recoveryFuture = recoveryExecutor.scheduleWithFixedDelay(
+                this::attemptStartupRecovery,
+                RECOVERY_INTERVAL_MS,
+                RECOVERY_INTERVAL_MS,
+                TimeUnit.MILLISECONDS
+        );
+    }
+
+    private void cancelRecoveryTaskLocked() {
+        if (recoveryFuture != null) {
+            recoveryFuture.cancel(false);
+            recoveryFuture = null;
+        }
+    }
+
+    private void attemptStartupRecovery() {
+        synchronized (lifecycleLock) {
+            if (!running.get() || destroyed.get()) {
+                cancelRecoveryTaskLocked();
+                return;
+            }
+            if (container.isListening()) {
+                cancelRecoveryTaskLocked();
+                return;
+            }
+            try {
+                // Reset internal `started` flag when an initial start() threw before finishing lazyListen()
+                container.stop();
+            } catch (RuntimeException ex) {
+                log.debug("Ignoring stop error during Redis wake-up recovery reset: {}", ex.getMessage());
+            }
+            try {
+                container.start();
+                if (container.isListening()) {
+                    log.info("WorkerWakeupSubscriber recovered and subscribed to Redis channel {}",
+                            RedisKeys.WORKER_WAKEUP_CHANNEL);
+                    cancelRecoveryTaskLocked();
+                }
+            } catch (RuntimeException ex) {
+                log.debug("Redis wake-up subscriber recovery attempt failed (fallback polling active): {}",
+                        ex.getMessage());
+            }
         }
     }
 
@@ -108,10 +183,13 @@ public class WorkerWakeupSubscriber implements SmartLifecycle, DisposableBean {
         if (!running.compareAndSet(true, false)) {
             return;
         }
-        try {
-            container.stop();
-        } catch (RuntimeException ex) {
-            log.debug("Ignoring error stopping Redis wake-up container: {}", ex.getMessage());
+        synchronized (lifecycleLock) {
+            cancelRecoveryTaskLocked();
+            try {
+                container.stop();
+            } catch (RuntimeException ex) {
+                log.debug("Ignoring error stopping Redis wake-up container: {}", ex.getMessage());
+            }
         }
     }
 
@@ -142,6 +220,7 @@ public class WorkerWakeupSubscriber implements SmartLifecycle, DisposableBean {
             return;
         }
         stop();
+        recoveryExecutor.shutdownNow();
         try {
             container.destroy();
         } catch (Exception ex) {
@@ -149,6 +228,7 @@ public class WorkerWakeupSubscriber implements SmartLifecycle, DisposableBean {
         }
         listenerExecutor.shutdownNow();
         try {
+            recoveryExecutor.awaitTermination(1, TimeUnit.SECONDS);
             listenerExecutor.awaitTermination(1, TimeUnit.SECONDS);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();

@@ -1,0 +1,47 @@
+# Isolated chaos-testing override for RunWeave (`-p runweave-chaos`).
+# Usage:
+#   docker compose -p runweave-chaos --env-file .env.chaos -f docker-compose.yml -f docker-compose.chaos.yml config
+#   docker compose -p runweave-chaos --env-file .env.chaos -f docker-compose.yml -f docker-compose.chaos.yml up -d --build --scale worker=4
+#
+# Resolves all container_name and host-port collisions against the development Compose project
+# and keeps PostgreSQL, Redis, and artifact volumes scoped to `runweave-chaos_*`.
+
+services:
+  postgres:
+    container_name: runweave-chaos-postgres
+    ports: !override
+      - "127.0.0.1:${RUNWEAVE_CHAOS_PG_PORT:-15432}:5432"
+
+  redis:
+    container_name: runweave-chaos-redis
+    ports: !override
+      - "127.0.0.1:${RUNWEAVE_CHAOS_REDIS_PORT:-16379}:6379"
+
+  api:
+    container_name: runweave-chaos-api
+    environment:
+      # Disable trusting client-supplied X-Forwarded-For when API chaos port is directly bound on loopback
+      RUNWEAVE_TRUST_FORWARDED_HEADERS: "false"
+      RUNWEAVE_RATE_LIMIT_JOB_CREATE_MAX_REQUESTS: ${RUNWEAVE_RATE_LIMIT_JOB_CREATE_MAX_REQUESTS:-15000}
+      RUNWEAVE_RATE_LIMIT_JOB_CREATE_WINDOW_SECONDS: ${RUNWEAVE_RATE_LIMIT_JOB_CREATE_WINDOW_SECONDS:-60}
+      HIKARI_MAX_POOL_SIZE: ${HIKARI_MAX_POOL_SIZE:-10}
+      HIKARI_MIN_IDLE: ${HIKARI_MIN_IDLE:-2}
+    ports: !override
+      - "127.0.0.1:${RUNWEAVE_CHAOS_API_PORT:-18080}:8080"
+
+  scheduler:
+    container_name: runweave-chaos-scheduler
+    environment:
+      HIKARI_MAX_POOL_SIZE: ${HIKARI_MAX_POOL_SIZE:-10}
+      HIKARI_MIN_IDLE: ${HIKARI_MIN_IDLE:-2}
+
+  worker:
+    restart: ${RUNWEAVE_CHAOS_WORKER_RESTART:-unless-stopped}
+    environment:
+      HIKARI_MAX_POOL_SIZE: ${HIKARI_MAX_POOL_SIZE:-10}
+      HIKARI_MIN_IDLE: ${HIKARI_MIN_IDLE:-2}
+
+  web:
+    container_name: runweave-chaos-web
+    ports: !override
+      - "127.0.0.1:${RUNWEAVE_CHAOS_WEB_PORT:-13000}:8080"
