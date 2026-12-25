@@ -43,6 +43,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -131,7 +132,7 @@ class WorkerPollerAndShutdownIntegrationTest {
                 if (completed == 8) {
                     break;
                 }
-                Thread.onSpinWait();
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
             }
             assertThat(jobRepository.findAll()).hasSize(8)
                     .allSatisfy(j -> assertThat(j.getStatus()).isEqualTo(JobStatus.COMPLETED));
@@ -190,45 +191,70 @@ class WorkerPollerAndShutdownIntegrationTest {
 
         Job runningJob = createQueuedJob(Map.of("source", "a", "destination", "b"));
         customPoller.start();
-        assertThat(handlerStarted.await(5, TimeUnit.SECONDS)).isTrue();
+        try {
+            assertThat(handlerStarted.await(5, TimeUnit.SECONDS)).isTrue();
 
-        // Stop poller: grace (80ms) + cleanup (80ms) expire while handler is still blocked
-        customPoller.stop();
+            // Stop poller: grace (80ms) + cleanup (80ms) expire while handler is still blocked
+            customPoller.stop();
 
-        Worker afterPollerStop = workerRepository.findById(registrationService.getWorkerId()).orElseThrow();
-        assertThat(afterPollerStop.getStatus()).isEqualTo(WorkerStatus.DRAINING);
-        assertThat(afterPollerStop.getActiveJobs()).isEqualTo(1);
+            Worker afterPollerStop = workerRepository.findById(registrationService.getWorkerId()).orElseThrow();
+            assertThat(afterPollerStop.getStatus()).isEqualTo(WorkerStatus.DRAINING);
+            assertThat(afterPollerStop.getActiveJobs()).isEqualTo(1);
 
-        // Claim attempted while DRAINING must be rejected
-        createQueuedJob(Map.of("source", "c", "destination", "d"));
-        assertThat(jobClaimService.tryClaimNext(registrationService.getWorkerId())).isEmpty();
+            // Claim attempted while DRAINING must be rejected
+            createQueuedJob(Map.of("source", "c", "destination", "d"));
+            assertThat(jobClaimService.tryClaimNext(registrationService.getWorkerId())).isEmpty();
 
-        // Registration stop must ALSO preserve DRAINING while active_jobs > 0
-        registrationService.markDraining();
-        assertThat(registrationService.markOfflineIfIdle()).isFalse();
-        assertThat(workerRepository.findById(registrationService.getWorkerId()).orElseThrow().getStatus())
-                .isEqualTo(WorkerStatus.DRAINING);
+            // Registration stop must ALSO preserve DRAINING while active_jobs > 0
+            registrationService.markDraining();
+            assertThat(registrationService.markOfflineIfIdle()).isFalse();
+            assertThat(workerRepository.findById(registrationService.getWorkerId()).orElseThrow().getStatus())
+                    .isEqualTo(WorkerStatus.DRAINING);
 
-        // Unblock handler and expire lease -> reaper can reclaim unfinished work and restore active_jobs to 0
-        releaseUncooperative.countDown();
-        jdbcTemplate.update(
-                "UPDATE jobs SET lease_expires_at = clock_timestamp() - INTERVAL '5 seconds' WHERE id = ?",
-                runningJob.getId());
-        var activeExec = executionRepository.findByJobIdOrderByAttemptNumberDesc(runningJob.getId()).get(0);
-        JobLeaseService.ReclaimResult reclaimed = jobLeaseService.tryReclaimExpiredLease(
-                runningJob.getId(), activeExec.getId(), activeExec.getLeaseEpoch());
-        assertThat(reclaimed.outcome()).isIn(
-                JobLeaseService.ReclaimOutcome.RECLAIMED_FOR_RETRY,
-                JobLeaseService.ReclaimOutcome.NOT_FOUND_OR_CHANGED);
+            // While handler remains blocked, expire lease and reclaim -> active_jobs resets to 0 while DRAINING holds
+            jdbcTemplate.update(
+                    "UPDATE jobs SET lease_expires_at = clock_timestamp() - INTERVAL '5 seconds' WHERE id = ?",
+                    runningJob.getId());
+            var activeExec = executionRepository.findByJobIdOrderByAttemptNumberDesc(runningJob.getId()).get(0);
+            JobLeaseService.ReclaimResult reclaimed = jobLeaseService.tryReclaimExpiredLease(
+                    runningJob.getId(), activeExec.getId(), activeExec.getLeaseEpoch());
+            assertThat(reclaimed.outcome()).isEqualTo(JobLeaseService.ReclaimOutcome.RECLAIMED_FOR_RETRY);
 
-        long waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (concurrent.get() > 0 && System.nanoTime() < waitDeadline) {
-            Thread.onSpinWait();
+            // Unblock handler -> stale finalization is fenced out and poller completes deferred OFFLINE cleanup
+            releaseUncooperative.countDown();
+            awaitDeferredPollerShutdown(customPoller, registrationService.getWorkerId(), 5);
+
+            assertThat(concurrent.get()).isZero();
+            assertThat(customPoller.isResourcesCleanedUp()).isTrue();
+            assertThat(customPoller.activeExecutionCount()).isZero();
+            assertThat(customPoller.inFlightClaimCount()).isZero();
+            Worker finalWorker = workerRepository.findById(registrationService.getWorkerId()).orElseThrow();
+            assertThat(finalWorker.getActiveJobs()).isZero();
+            assertThat(finalWorker.getStatus()).isEqualTo(WorkerStatus.OFFLINE);
+        } finally {
+            releaseUncooperative.countDown();
+            customPoller.stop();
+            if (customPoller.workerControl() != null
+                    || customPoller.activeExecutionCount() > 0
+                    || customPoller.inFlightClaimCount() > 0) {
+                awaitDeferredPollerShutdown(customPoller, registrationService.getWorkerId(), 5);
+            }
         }
-        assertThat(workerRepository.findById(registrationService.getWorkerId()).orElseThrow().getActiveJobs()).isZero();
-        assertThat(registrationService.markOfflineIfIdle()).isTrue();
-        assertThat(workerRepository.findById(registrationService.getWorkerId()).orElseThrow().getStatus())
-                .isEqualTo(WorkerStatus.OFFLINE);
+    }
+
+    private void awaitDeferredPollerShutdown(WorkerPoller poller, String workerId, long timeoutSeconds) {
+        long waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        while (System.nanoTime() < waitDeadline) {
+            if (poller.isResourcesCleanedUp()
+                    && poller.activeExecutionCount() == 0
+                    && poller.inFlightClaimCount() == 0) {
+                Worker worker = workerRepository.findById(workerId).orElse(null);
+                if (worker != null && worker.getStatus() == WorkerStatus.OFFLINE && worker.getActiveJobs() == 0) {
+                    return;
+                }
+            }
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+        }
     }
 
     @Test
