@@ -12,27 +12,27 @@ A distributed job orchestration platform for scheduling, executing, coordinating
 <br/>
 
 <a href="https://github.com/rrrrram-bit/runweave">
-<img src="https://img.shields.io/badge/EXPLORE_RUNWEAVE-1D4ED8?style=for-the-badge&logo=github&logoColor=white"/>
+<img src="https://img.shields.io/badge/EXPLORE_RUNWEAVE-1D4ED8?style=for-the-badge&logo=github&logoColor=white" alt="Explore RunWeave"/>
 </a>
 <a href="docs/architecture/system-architecture.md">
-<img src="https://img.shields.io/badge/TECHNICAL_DOCS-0891B2?style=for-the-badge&logo=readthedocs&logoColor=white"/>
+<img src="https://img.shields.io/badge/TECHNICAL_DOCS-0891B2?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Technical docs"/>
 </a>
 <a href="docs/deployment/oci-public-demo.md">
-<img src="https://img.shields.io/badge/DEPLOYMENT_GUIDE-172554?style=for-the-badge&logo=docker&logoColor=white"/>
+<img src="https://img.shields.io/badge/DEPLOYMENT_GUIDE-172554?style=for-the-badge&logo=docker&logoColor=white" alt="Deployment guide"/>
 </a>
 
 <br/><br/>
 
 <a href="https://github.com/rrrrram-bit/runweave/actions/workflows/ci.yml">
-<img src="https://img.shields.io/github/actions/workflow/status/rrrrram-bit/runweave/ci.yml?branch=main&label=CI&logo=githubactions&style=flat-square"/>
+<img src="https://img.shields.io/github/actions/workflow/status/rrrrram-bit/runweave/ci.yml?branch=main&label=CI&logo=githubactions&style=flat-square" alt="CI status"/>
 </a>
-<img src="https://img.shields.io/badge/Java-21-1D4ED8?style=flat-square&logo=openjdk&logoColor=white"/>
-<img src="https://img.shields.io/badge/Spring_Boot-3.4-0E7490?style=flat-square&logo=springboot&logoColor=white"/>
-<img src="https://img.shields.io/badge/PostgreSQL-16-0891B2?style=flat-square&logo=postgresql&logoColor=white"/>
-<img src="https://img.shields.io/badge/Redis-7-172554?style=flat-square&logo=redis&logoColor=white"/>
-<img src="https://img.shields.io/badge/React-18-1D4ED8?style=flat-square&logo=react&logoColor=white"/>
-<img src="https://img.shields.io/badge/TypeScript-5-0891B2?style=flat-square&logo=typescript&logoColor=white"/>
-<img src="https://img.shields.io/badge/Docker-Compose-0E7490?style=flat-square&logo=docker&logoColor=white"/>
+<img src="https://img.shields.io/badge/Java-21-1D4ED8?style=flat-square&logo=openjdk&logoColor=white" alt="Java 21"/>
+<img src="https://img.shields.io/badge/Spring_Boot-3.4-0E7490?style=flat-square&logo=springboot&logoColor=white" alt="Spring Boot"/>
+<img src="https://img.shields.io/badge/PostgreSQL-16-0891B2?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL"/>
+<img src="https://img.shields.io/badge/Redis-7-172554?style=flat-square&logo=redis&logoColor=white" alt="Redis"/>
+<img src="https://img.shields.io/badge/React-18-1D4ED8?style=flat-square&logo=react&logoColor=white" alt="React"/>
+<img src="https://img.shields.io/badge/TypeScript-5-0891B2?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript"/>
+<img src="https://img.shields.io/badge/Docker-Compose-0E7490?style=flat-square&logo=docker&logoColor=white" alt="Docker Compose"/>
 
 <br/><br/>
 
@@ -50,7 +50,7 @@ A distributed job orchestration platform for scheduling, executing, coordinating
 [Benchmarks](#performance-engineering) ·
 [Chaos Testing](#chaos-engineering) ·
 [Setup](#getting-started) ·
-[Documentation](#documentation)
+[Documentation](#technical-documentation)
 
 </div>
 
@@ -62,7 +62,7 @@ A distributed job orchestration platform for scheduling, executing, coordinating
 
 RunWeave is a distributed background job orchestration platform built with Java, Spring Boot, PostgreSQL, Redis, and React.
 
-It allows clients to submit asynchronous jobs that can be scheduled, claimed, executed, retried, monitored, and recovered across independent worker processes.
+It enables clients to submit asynchronous jobs that can be scheduled, claimed, executed, retried, monitored, and recovered across independent worker processes.
 
 The system is designed around a critical reliability requirement:
 
@@ -416,8 +416,6 @@ RunWeave includes a repeatable benchmarking framework to measure execution throu
 
 ### Benchmark methodology
 
-The benchmark suites use comparable workload configurations.
-
 | Parameter | Configuration |
 |---|---|
 | Jobs per run | 1,000 |
@@ -436,7 +434,7 @@ The benchmark suites use comparable workload configurations.
 
 <sub>Higher is better · Jobs per second</sub>
 
-| Workers | Phase 1: Baseline | Phase 2: Redis wake-up | Phase 3: DB optimization |
+| Workers | Baseline | Redis wake-up | Database optimizations |
 |---:|---:|---:|---:|
 | 1 | 96.26 | 97.36 | **103.17** |
 | 2 | 133.59 | 129.00 | **154.14** |
@@ -446,7 +444,7 @@ The benchmark suites use comparable workload configurations.
 
 <sub>Lower is better · Milliseconds</sub>
 
-| Workers | Phase 1 | Phase 2 | Phase 3 |
+| Workers | Baseline | Redis wake-up | Database optimizations |
 |---:|---:|---:|---:|
 | 1 | 5785.32 | 5226.07 | **4853.83** |
 | 2 | 3548.52 | 3545.12 | **2891.64** |
@@ -456,13 +454,15 @@ The benchmark suites use comparable workload configurations.
 
 <sub>Lower is better · Milliseconds</sub>
 
-| Workers | Phase 1 | Phase 2 | Phase 3 |
+| Workers | Baseline | Redis wake-up | Database optimizations |
 |---:|---:|---:|---:|
 | 1 | 9182.31 | 8119.17 | **7570.14** |
 | 2 | 5725.69 | 5632.46 | **4664.76** |
 | 4 | 4569.20 | 3848.47 | **3389.90** |
 
-### Measured improvement: Phase 3 vs Phase 1
+### Measured performance improvement
+
+Optimized configuration compared with baseline:
 
 | Metric | 1 worker | 2 workers | 4 workers |
 |---|---:|---:|---:|
@@ -472,7 +472,7 @@ The benchmark suites use comparable workload configurations.
 
 ### Performance interpretation
 
-The database optimization phase produced the strongest measured throughput improvement.
+Database optimization produced the strongest measured throughput improvement.
 
 However, increasing worker concurrency does not produce linear scaling.
 
@@ -500,7 +500,7 @@ For full methodology, hardware details, and raw measurements, see [`docs/benchma
 
 ---
 
-## 💥 Chaos Engineering — 10,000 Job Experiment
+## 💥 Chaos Engineering
 
 RunWeave was tested under worker termination and Redis restart scenarios using an isolated Docker Compose environment.
 
@@ -517,8 +517,6 @@ RunWeave was tested under worker termination and Redis restart scenarios using a
 
 ### Experiment results
 
-<sub>Measured results from the recorded chaos experiment</sub>
-
 | Metric | Result |
 |---|---:|
 | Accepted jobs | 10,000 / 10,000 |
@@ -533,7 +531,7 @@ RunWeave was tested under worker termination and Redis restart scenarios using a
 | Jobs retried | 156 |
 | Timed-out attempts | 174 |
 
-### Fault injection
+### Fault injection and recovery
 
 - Four worker containers were killed and recovered.
 - Redis was restarted twice.
@@ -545,9 +543,9 @@ RunWeave was tested under worker termination and Redis restart scenarios using a
 
 The 10,000-job chaos workload used simulated `DATA_SYNC` jobs. Therefore, the experiment did not directly measure duplicate external business side effects.
 
-Webhook idempotency was verified separately using an integration test that exercised physical HTTP delivery across attempts with different lease epochs and confirmed a single downstream side-effect record using the idempotency key.
+Webhook idempotency was verified separately using an integration test that exercised HTTP delivery across attempts with different lease epochs and confirmed a single downstream side-effect record using the idempotency key.
 
-This distinction matters: zero duplicate successful execution records in the chaos experiment is not the same as proving zero duplicate external side effects.
+Zero duplicate successful execution records in the chaos experiment is not the same as proving zero duplicate external side effects.
 
 Detailed fault timings, recovery intervals, anomaly explanations, and experiment evidence are available in [`docs/testing/chaos-failure-test.md`](docs/testing/chaos-failure-test.md).
 
@@ -588,9 +586,7 @@ Demo data is subject to scheduled retention cleanup.
 
 Cleanup targets eligible terminal demo jobs, executions, logs, dead-letter entries, artifacts, and stale schedules while preserving active jobs and non-demo user data.
 
-### Public demo status
-
-**Demo deployment: Pending.**
+### Deployment considerations
 
 The OCI deployment guide is available at [`docs/deployment/oci-public-demo.md`](docs/deployment/oci-public-demo.md).
 
@@ -636,7 +632,7 @@ No live OCI deployment is claimed.
 | Frontend | React 18, TypeScript, Vite |
 | API | REST |
 | Infrastructure | Docker Compose, Nginx |
-| Testing | JUnit 5, Mockito, Testcontainers |
+| Backend testing | JUnit 5, Mockito, Testcontainers |
 | Frontend testing | Vitest, Testing Library, MSW |
 | Automation | Maven, npm, GitHub Actions |
 | Reporting | CSV, JSON, PDF |
@@ -860,7 +856,7 @@ For complete request and response contracts, see [`docs/architecture/api-specifi
 
 RunWeave needs durable job state, transactional claiming, ownership management, retry metadata, and execution history.
 
-PostgreSQL already provides the transactional primitives required for these operations. Using it as the authoritative source avoids introducing a separate message broker as a second source of job state.
+PostgreSQL provides the transactional primitives required for these operations. Using it as the authoritative source avoids introducing a separate message broker as a second source of job state.
 
 Redis is used for low-latency wake-up notifications, not as the authoritative job store.
 
@@ -888,39 +884,26 @@ It is a benchmark workload, not a production integration with a real third-party
 6. **Shared demo account:** Concurrent demo visitors share data and quotas.
 7. **Open registration:** Public self-registration remains enabled and requires operational abuse controls.
 8. **Deployment:** OCI deployment has not been performed; HTTPS, network restrictions, and secrets require deployment-specific configuration.
-9. **Tracing:** OpenTelemetry has intentionally not been implemented.
+9. **Tracing:** Distributed OpenTelemetry tracing is not currently included.
 
 ---
 
-## 🗺 Roadmap
-
-| Phase | Deliverable | Status |
-|---|---|---|
-| 1 | Repeatable worker baseline benchmark | Completed |
-| 2 | Redis worker wake-up and polling fallback | Completed |
-| 3 | 10,000-job chaos and failure recovery testing | Completed |
-| 4 | Restricted demo account and OCI deployment guide | Completed |
-| 5 | README and engineering documentation | Completed |
-| 6 | OpenTelemetry distributed tracing | Optional — not implemented |
-
----
-
-## 📸 Screenshots to Capture
+## 📸 Screenshots
 
 For a strong project presentation, add these screenshots to a `docs/screenshots/` directory.
 
-| Screenshot | What it should demonstrate |
+| Screenshot | What it demonstrates |
 |---|---|
-| Dashboard | Job counts, execution status and system overview |
+| Dashboard | Job counts, execution status, and system overview |
 | Job details | Job lifecycle and execution history |
 | Worker monitoring | Multiple workers and their states |
-| Execution logs | Attempt history, retry and completion |
+| Execution logs | Attempt history, retry, and completion |
 | Scheduling | Delayed and recurring job configuration |
 | Benchmark results | Throughput and p50/p99 comparison |
 | Chaos test report | 10,000-job recovery evidence |
 | CI pipeline | All three GitHub Actions checks green |
 
-Replace this section with embedded images once the screenshots are captured.
+Add screenshots as they become available.
 
 ---
 
@@ -941,10 +924,10 @@ Never include credentials, access tokens, or sensitive user data.
 <div align="center">
 
 <a href="https://github.com/rrrrram-bit/runweave/issues/new">
-<img src="https://img.shields.io/badge/REPORT_A_BUG-1D4ED8?style=for-the-badge&logo=github&logoColor=white"/>
+<img src="https://img.shields.io/badge/REPORT_A_BUG-1D4ED8?style=for-the-badge&logo=github&logoColor=white" alt="Report a bug"/>
 </a>
 <a href="https://github.com/rrrrram-bit/runweave/issues">
-<img src="https://img.shields.io/badge/SUGGEST_AN_IMPROVEMENT-172554?style=for-the-badge&logo=github&logoColor=white"/>
+<img src="https://img.shields.io/badge/SUGGEST_AN_IMPROVEMENT-172554?style=for-the-badge&logo=github&logoColor=white" alt="Suggest an improvement"/>
 </a>
 
 </div>
