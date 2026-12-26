@@ -61,7 +61,6 @@ class WorkerProfileObservabilityIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        jdbcTemplate.execute("DELETE FROM workers");
         jdbcTemplate.execute("DELETE FROM users");
         tokens = ObservabilitySecurityAssertions.seedUsersAndTokens(userRepository, jwtService, "worker-profile");
     }

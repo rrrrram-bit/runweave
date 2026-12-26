@@ -411,7 +411,7 @@ public class WorkerPoller implements SmartLifecycle {
 
     private void pollLoop() {
         String workerId = registrationService.getWorkerId();
-        while (acceptingPolls.get()) {
+        while (acceptingPolls.get() && registrationService.isRegistered()) {
             if (!capacitySemaphore.tryAcquire()) {
                 wakeupLock.lock();
                 try {

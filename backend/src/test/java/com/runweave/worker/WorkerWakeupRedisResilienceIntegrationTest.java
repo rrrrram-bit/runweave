@@ -9,6 +9,7 @@ import com.runweave.common.domain.JobStatus;
 import com.runweave.common.domain.JobType;
 import com.runweave.common.domain.Role;
 import com.runweave.common.domain.ScheduleType;
+import com.runweave.common.redis.RedisKeys;
 import com.runweave.job.Job;
 import com.runweave.job.JobDtos;
 import com.runweave.job.JobRepository;
@@ -19,6 +20,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -34,8 +38,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -176,8 +186,9 @@ class WorkerWakeupRedisResilienceIntegrationTest {
                 UserRepository userRepository = ctx.getBean(UserRepository.class);
                 MeterRegistry meterRegistry = ctx.getBean(MeterRegistry.class);
                 WorkerWakeupSubscriber subscriber = ctx.getBean(WorkerWakeupSubscriber.class);
+                StringRedisTemplate redisTemplate = ctx.getBean(StringRedisTemplate.class);
 
-                awaitSubscriberListening(subscriber, true, 5_000L);
+                awaitSubscriberActive(ephemeralRedis, subscriber, redisTemplate, 5_000L);
                 AuthenticatedUser user = seedUser(userRepository);
 
                 // Simulate mid-run Redis TCP connectivity outage (proxy drop) rather than container restart
@@ -185,9 +196,9 @@ class WorkerWakeupRedisResilienceIntegrationTest {
                 JobDtos.JobResponse duringOutage = submitSyncJob(jobService, user, "redis-interruption-during-outage");
                 awaitJobStatus(jobRepository, duringOutage.id(), JobStatus.COMPLETED, 5_000L);
 
-                // Restore proxy connectivity and confirm Pub/Sub subscriber reconnects automatically
+                // Restore proxy connectivity and wait until Redis reports an active Pub/Sub subscriber
                 proxy.restore();
-                awaitSubscriberListening(subscriber, true, 10_000L);
+                awaitSubscriberActive(ephemeralRedis, subscriber, redisTemplate, 10_000L);
 
                 double sentBefore = meterRegistry.get("runweave.worker.wakeup.published")
                         .tag("source", WorkerWakeupPublisher.SOURCE_AFTER_COMMIT)
@@ -248,6 +259,7 @@ class WorkerWakeupRedisResilienceIntegrationTest {
                 UserRepository userRepository = ctx.getBean(UserRepository.class);
                 MeterRegistry meterRegistry = ctx.getBean(MeterRegistry.class);
                 WorkerWakeupSubscriber subscriber = ctx.getBean(WorkerWakeupSubscriber.class);
+                StringRedisTemplate redisTemplate = ctx.getBean(StringRedisTemplate.class);
 
                 assertThat(subscriber.isListening()).isFalse();
 
@@ -255,9 +267,9 @@ class WorkerWakeupRedisResilienceIntegrationTest {
                 JobDtos.JobResponse duringStartupOutage = submitSyncJob(jobService, user, "startup-redis-down-job");
                 awaitJobStatus(jobRepository, duringStartupOutage.id(), JobStatus.COMPLETED, 5_000L);
 
-                // Bring Redis connectivity online after startup failure; background recovery must subscribe
+                // Bring Redis connectivity online after startup failure; wait until background recovery subscribes
                 proxy.restore();
-                awaitSubscriberListening(subscriber, true, 10_000L);
+                awaitSubscriberActive(ephemeralRedis, subscriber, redisTemplate, 10_000L);
 
                 double sentBefore = meterRegistry.get("runweave.worker.wakeup.published")
                         .tag("source", WorkerWakeupPublisher.SOURCE_AFTER_COMMIT)
@@ -293,16 +305,139 @@ class WorkerWakeupRedisResilienceIntegrationTest {
         assertThat(meterRegistry.get(meterName).counter().count()).isGreaterThan(baseline);
     }
 
-    private static void awaitSubscriberListening(
-            WorkerWakeupSubscriber subscriber, boolean expected, long timeoutMs) {
+    private static void awaitSubscriberActive(
+            GenericContainer<?> redisContainer,
+            WorkerWakeupSubscriber subscriber,
+            StringRedisTemplate redisTemplate,
+            long timeoutMs) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
-        while (System.nanoTime() < deadline) {
-            if (subscriber.isListening() == expected) {
-                return;
+        long maxAttemptNanos = TimeUnit.SECONDS.toNanos(2);
+        long lastSubscriberCount = -1L;
+        boolean lastPingOk = false;
+        AtomicBoolean probeTimedOut = new AtomicBoolean(false);
+
+        ExecutorService probeExecutor = Executors.newSingleThreadExecutor(runnable -> {
+            Thread t = new Thread(runnable, "redis-pubsub-probe");
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            while (true) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new InterruptedException("Interrupted while waiting for Redis wakeup subscriber");
+                }
+                long remainingNanos = deadline - System.nanoTime();
+                if (remainingNanos <= 0L) {
+                    break;
+                }
+                if (subscriber.isListening()) {
+                    try {
+                        lastPingOk = "PONG".equals(redisTemplate.execute((RedisCallback<String>) RedisConnection::ping));
+                    } catch (RuntimeException ignored) {
+                        lastPingOk = false;
+                    }
+                    if (lastPingOk && !probeTimedOut.get()) {
+                        remainingNanos = deadline - System.nanoTime();
+                        if (remainingNanos <= 0L) {
+                            break;
+                        }
+                        long attemptNanos = Math.min(maxAttemptNanos, remainingNanos);
+                        long observedCount = queryWakeupChannelSubscribersBounded(
+                                redisContainer, probeExecutor, attemptNanos, probeTimedOut);
+                        if (!probeTimedOut.get()) {
+                            lastSubscriberCount = observedCount;
+                            if (lastSubscriberCount >= 1L) {
+                                return;
+                            }
+                        }
+                    }
+                }
+                remainingNanos = deadline - System.nanoTime();
+                if (remainingNanos <= 0L) {
+                    break;
+                }
+                LockSupport.parkNanos(Math.min(TimeUnit.MILLISECONDS.toNanos(25), remainingNanos));
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new InterruptedException("Interrupted while waiting for Redis wakeup subscriber");
+                }
             }
-            Thread.onSpinWait();
+        } finally {
+            probeExecutor.shutdownNow();
         }
-        assertThat(subscriber.isListening()).isEqualTo(expected);
+
+        boolean listening = subscriber.isListening();
+        assertThat(listening)
+                .as("WorkerWakeupSubscriber listening state after %d ms (listening=%s, pingOk=%s, pubsubNumsub=%d, probeTimedOut=%s)",
+                        timeoutMs, listening, lastPingOk, lastSubscriberCount, probeTimedOut.get())
+                .isTrue();
+        assertThat(lastPingOk)
+                .as("Redis PING state after %d ms (listening=%s, pingOk=%s, pubsubNumsub=%d, probeTimedOut=%s)",
+                        timeoutMs, listening, lastPingOk, lastSubscriberCount, probeTimedOut.get())
+                .isTrue();
+        assertThat(lastSubscriberCount)
+                .as("Redis PUBSUB NUMSUB %s count after %d ms (listening=%s, pingOk=%s, pubsubNumsub=%d, probeTimedOut=%s)",
+                        RedisKeys.WORKER_WAKEUP_CHANNEL, timeoutMs, listening, lastPingOk, lastSubscriberCount, probeTimedOut.get())
+                .isGreaterThanOrEqualTo(1L);
+    }
+
+    private static long queryWakeupChannelSubscribersBounded(
+            GenericContainer<?> redisContainer,
+            ExecutorService probeExecutor,
+            long timeoutNanos,
+            AtomicBoolean probeTimedOut) throws InterruptedException {
+        if (probeTimedOut.get() || probeExecutor.isShutdown()) {
+            return -1L;
+        }
+        int cliTimeoutSeconds = (int) Math.max(1L, (timeoutNanos + 999_999_999L) / 1_000_000_000L);
+        Future<Long> future = probeExecutor.submit(() -> {
+            var result = redisContainer.execInContainer(
+                    "timeout", String.valueOf(cliTimeoutSeconds),
+                    "redis-cli", "--raw", "PUBSUB", "NUMSUB", RedisKeys.WORKER_WAKEUP_CHANNEL);
+            if (result.getExitCode() != 0) {
+                return -1L;
+            }
+            return parseWakeupChannelSubscribers(result.getStdout());
+        });
+        try {
+            return future.get(timeoutNanos, TimeUnit.NANOSECONDS);
+        } catch (InterruptedException ex) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            throw ex;
+        } catch (TimeoutException ex) {
+            probeTimedOut.set(true);
+            future.cancel(true);
+            probeExecutor.shutdownNow();
+            return -1L;
+        } catch (ExecutionException ex) {
+            Throwable cause = ex.getCause();
+            if (cause instanceof InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw interrupted;
+            }
+            // Transient IO / exec failures are treated as not-ready until the deadline expires
+            return -1L;
+        }
+    }
+
+    private static long parseWakeupChannelSubscribers(String stdout) {
+        if (stdout == null || stdout.isBlank()) {
+            return -1L;
+        }
+        String[] lines = stdout.strip().split("\\R+");
+        if (lines.length < 2 || lines.length % 2 != 0) {
+            return -1L;
+        }
+        for (int i = 0; i < lines.length; i += 2) {
+            if (RedisKeys.WORKER_WAKEUP_CHANNEL.equals(lines[i].trim())) {
+                try {
+                    return Long.parseLong(lines[i + 1].trim());
+                } catch (NumberFormatException ex) {
+                    return -1L;
+                }
+            }
+        }
+        return -1L;
     }
 
     /** Local TCP proxy for deterministic Redis connectivity interruption without container port rebinding. */

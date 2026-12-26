@@ -60,7 +60,7 @@ Measured on an 8-core / 16-thread host (`1,000` zero-delay `DATA_SYNC` jobs × `
 Executed in an isolated 4-worker Docker Compose stack under concurrent `WORKER_SIGKILL` and `REDIS_RESTART` faults (suite `20261225T093640Z-2e2b54`; [docs/testing/chaos-failure-test.md](docs/testing/chaos-failure-test.md)):
 
 - **Outcome**: `10,000 / 10,000` accepted (`HTTP 201`) and `10,000 / 10,000` `COMPLETED` (`0` failed/dead-letter/incomplete).
-- **Faults Survived**: `4 / 4` `WORKER_SIGKILL` events (`174` `TIMED_OUT` attempts across `156` retried jobs, including `18` surviving 2 kills) and `2 / 2` `REDIS_RESTART` outages (`PUBSUB NUMSUB` restored to `4 / 4` workers).
+- **Faults Survived**: `4 / 4` worker-kill faults recovered through lease expiry and job reassignment (`174` `TIMED_OUT` attempts across `156` retried jobs, including `18` surviving 2 kills) and `2 / 2` `REDIS_RESTART` outages (`PUBSUB NUMSUB` restored to `4 / 4` workers).
 - **Zero-Corruption Invariants**: `0` duplicate `SUCCEEDED` executions, `0` concurrent `RUNNING` claims, `0` non-contiguous attempts, `0` interval/epoch overlaps, and `0` DLQ or offline-worker drift.
 
 ---

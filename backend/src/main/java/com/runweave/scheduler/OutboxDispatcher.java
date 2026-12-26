@@ -17,10 +17,12 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.net.InetAddress;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Component
 @Profile({"scheduler", "all"})
@@ -34,6 +36,7 @@ public class OutboxDispatcher {
     private final RunWeaveProperties properties;
     private final String dispatcherId;
     private final Counter dispatchFailureCounter;
+    private final AtomicReference<Instant> lastSuccessfulPollAt = new AtomicReference<>();
 
     @Autowired
     public OutboxDispatcher(OutboxEventRepository outboxEventRepository,
@@ -78,6 +81,15 @@ public class OutboxDispatcher {
     }
 
     /**
+     * Returns the completion timestamp of the most recent dispatcher poll cycle that finished without
+     * throwing. Completion indicates the poll cycle ran to the end (even if individual events were
+     * scheduled for retry), not that every event in the batch was published successfully.
+     */
+    public Instant getLastSuccessfulPollAt() {
+        return lastSuccessfulPollAt.get();
+    }
+
+    /**
      * Two-phase outbox dispatch:
      * TX1 (claimBatch) commits before Redis wake-up I/O, each event claim is renewed before dispatch,
      * and TX2 (markPublished / markFailedAttempt) finalizes. Backup wake-up signals are coalesced per batch.
@@ -88,15 +100,12 @@ public class OutboxDispatcher {
         int lockSeconds = properties.scheduler().effectiveOutboxClaimLockSeconds();
         int batchSize = properties.scheduler().effectiveOutboxBatchSize();
         List<OutboxEvent> claimed = outboxEventRepository.claimBatch(dispatcherId, lockSeconds, batchSize);
-        if (claimed.isEmpty()) {
-            return;
-        }
-
         boolean readyWakeupAttemptedInBatch = false;
         for (OutboxEvent event : claimed) {
             readyWakeupAttemptedInBatch = processClaimedEventInternal(event, !readyWakeupAttemptedInBatch)
                     || readyWakeupAttemptedInBatch;
         }
+        lastSuccessfulPollAt.set(Instant.now());
     }
 
     @Scheduled(fixedDelayString = "${runweave.scheduler.reaper-interval-ms:15000}",
