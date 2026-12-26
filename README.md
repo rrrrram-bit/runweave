@@ -85,6 +85,25 @@ Workers claim jobs using transactional database coordination, maintain renewable
 
 ---
 
+## 🌟 Highlights
+
+- Completed 10,000 / 10,000 jobs through 4 worker kills and 2 Redis restarts.
+- About 15% higher throughput and 26% lower p99 start latency with 4 workers, against the baseline, on one host.
+
+## 💡 The Problem It Solves
+
+Some work is too slow to finish inside a web request. Running it in a background thread is simple, but the work can vanish if the process crashes. RunWeave saves the job first and runs it later.
+
+| Term | Meaning |
+|---|---|
+| Lease | Time-limited ownership of a job |
+| Fencing epoch | Number that increases on each claim, to reject stale owners |
+| Transactional outbox | Event saved in the same transaction as the change |
+| Dead-letter queue | Holds jobs that could not be completed |
+| At-least-once | Work may repeat after a failure |
+
+---
+
 ## ⚡ Core Capabilities
 
 <table>
@@ -233,9 +252,19 @@ flowchart TD
     P --> Q["Delayed job promotion"]
     Q --> J
 
-    M -->|Permanent failure| R["Dead-letter handling"]
+    M -->|Permanent failure or retries exhausted| R["Dead-letter handling"]
     R --> S["DEAD_LETTER"]
 ```
+
+### Step by step
+
+1. The API checks identity, rate limits and input.
+2. The job and its outbox event are committed together.
+3. A Redis message wakes idle workers.
+4. A worker locks the job and takes a lease.
+5. The handler runs while the lease is renewed.
+6. The result is saved only if the worker still owns the lease.
+7. Failures are retried or moved to the dead-letter queue.
 
 ### What happens when a worker crashes?
 
@@ -665,6 +694,17 @@ The GitHub Actions workflow verifies:
 
 ---
 
+## 🗂 Repository Structure
+
+```text
+backend/    API, scheduler and worker code
+frontend/   React dashboard
+scripts/    Benchmark and failure-test scripts
+docs/       Design, testing, deployment and benchmarks
+```
+
+---
+
 ## 🚀 Getting Started
 
 ### Prerequisites
@@ -842,25 +882,6 @@ It is a benchmark workload, not a production integration with a real third-party
 8. **Deployment:** OCI deployment has not been performed; HTTPS, network restrictions, and secrets require deployment-specific configuration.
 9. **Tracing:** Distributed OpenTelemetry tracing is not currently included.
 10. **Redis outage behavior:** PostgreSQL fallback polling at 250ms keeps queued and scheduled job execution available and job/schedule creation rate limits fail open during Redis outages, whereas `AuthController` `register`, `login`, and `refresh` rate limits fail closed with HTTP 503.
-
----
-
-## 📸 Screenshots
-
-For a strong project presentation, add these screenshots to a `docs/screenshots/` directory.
-
-| Screenshot | What it demonstrates |
-|---|---|
-| Dashboard | Job counts, execution status, and system overview |
-| Job details | Job lifecycle and execution history |
-| Worker monitoring | Multiple workers and their states |
-| Execution logs | Attempt history, retry, and completion |
-| Scheduling | Delayed and recurring job configuration |
-| Benchmark results | Throughput and p50/p99 comparison |
-| Chaos test report | 10,000-job recovery evidence |
-| CI pipeline | All three GitHub Actions checks green |
-
-Add screenshots as they become available.
 
 ---
 
