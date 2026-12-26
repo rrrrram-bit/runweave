@@ -1,12 +1,12 @@
 # RunWeave — OCI Always Free Public Demo Deployment Guide
 
-This guide documents how to run RunWeave safely as a public portfolio demo on an **Oracle Cloud Infrastructure (OCI) Always Free ARM64 Ampere A1** instance using Docker Compose ([docker-compose.yml](file:///home/rrrrram/projects/runweave/docker-compose.yml) + [docker-compose.oci.yml](file:///home/rrrrram/projects/runweave/docker-compose.oci.yml)).
+This guide documents how to run RunWeave safely as a public portfolio demo on an **Oracle Cloud Infrastructure (OCI) Always Free ARM64 Ampere A1** instance using Docker Compose ([docker-compose.yml](../../docker-compose.yml) + [docker-compose.oci.yml](../../docker-compose.oci.yml)).
 
 ---
 
 ## 1. Architecture & Resource Footprint (`docker-compose.oci.yml`)
 
-Layering [docker-compose.oci.yml](file:///home/rrrrram/projects/runweave/docker-compose.oci.yml) onto [docker-compose.yml](file:///home/rrrrram/projects/runweave/docker-compose.yml) bounds combined container memory limits to **~2,272 MiB** (typical steady-state RSS ~1.0–1.3 GiB) and caps PostgreSQL connections safely:
+Layering [docker-compose.oci.yml](../../docker-compose.oci.yml) onto [docker-compose.yml](../../docker-compose.yml) bounds combined container memory limits to **~2,272 MiB** (typical steady-state RSS ~1.0–1.3 GiB) and caps PostgreSQL connections safely:
 
 | Service | Container Limit | Key OCI Overrides |
 |---|---:|---|

@@ -1,11 +1,12 @@
-# RunWeave — Worker Performance Benchmarks (Phase 1 & Phase 2)
+# RunWeave — Worker Performance Benchmarks (Phase 1, Phase 2 & Phase 3)
 
 ## 1. Purpose
 
-Measure and compare RunWeave job submission throughput, worker execution throughput, submit-to-start latency, and scaling efficiency across **1, 2, and 4 worker instances** across two milestones:
+Measure and compare RunWeave job submission throughput, worker execution throughput, submit-to-start latency, and scaling efficiency across **1, 2, and 4 worker instances** across three milestones:
 
 1. **Phase 1 (`20261224T102651Z-115053`)**: Fixed-interval PostgreSQL polling (`poll-interval-ms=250`) with legacy Redis ready/delayed queue writes and reconciliation.
 2. **Phase 2 (`20261224T163632Z-7628ce`)**: Best-effort Redis Pub/Sub worker wake-up notifications (`runweave:wakeup:workers`), capacity-release re-wake, `250ms` fallback polling, and removed Redis ready/delayed queue infrastructure.
+3. **Phase 3 (`20261224T180203Z-fa0558`)**: PostgreSQL execution-path transaction reductions (`JobExecution` `Persistable` insert skipping JPA `merge` select, removing the redundant immediate synchronous `renewLeaseFenced` call before handler execution while guarding claim-time expiry, and batching normal execution lifecycle logs via `JobLogService` / `ExecutionLogBatchScope`).
 
 Measurements are collected strictly for jobs submitted by each benchmark run, using PostgreSQL authoritative execution timestamps (`jobs.created_at`, `job_executions.started_at`, `job_executions.finished_at`).
 
@@ -34,7 +35,7 @@ Measurements are collected strictly for jobs submitted by each benchmark run, us
 
 ## 4. Exact Benchmark Configuration & Workload
 
-Both suites ran identically:
+All three suites ran identically:
 
 - **Total Workload per Suite**: `9,000` jobs (`3` worker counts × `3` repetitions × `1,000` jobs per repetition)
 - **Submission Concurrency**: `16` concurrent authenticated HTTP threads (`POST /api/v1/jobs` via `http://127.0.0.1:8080/api`)
@@ -42,7 +43,7 @@ Both suites ran identically:
 - **Benchmark Environment Overrides** (restored to `60/60s` and `20/5` afterward):
   - `RUNWEAVE_RATE_LIMIT_JOB_CREATE_MAX_REQUESTS=5000` / `RUNWEAVE_RATE_LIMIT_JOB_CREATE_WINDOW_SECONDS=60` (code defaults remain `60/60s`)
   - `HIKARI_MAX_POOL_SIZE=10` / `HIKARI_MIN_IDLE=2` across `api`, `scheduler`, and `worker` (`10 + 10 + 4×10 = 60 <= 100` `max_connections`)
-  - `RUNWEAVE_WORKER_MAX_CONCURRENCY=50`, `poll-interval-ms=250` (Phase 2 fallback interval), `wakeup-enabled=true` (Phase 2 only), `spring.threads.virtual.enabled=true`
+  - `RUNWEAVE_WORKER_MAX_CONCURRENCY=50`, `poll-interval-ms=250` (Phase 2/3 fallback interval), `wakeup-enabled=true` (Phase 2/3), `spring.threads.virtual.enabled=true`
 - **Job Type & Payload** (`DATA_SYNC`, `NORMAL` priority, `IMMEDIATE`, `maxRetries=0`, `timeoutMs=300000`, unique `name` and `Idempotency-Key`):
 
 ```json
@@ -119,7 +120,27 @@ All `9,000` submitted jobs completed (`9,000` `COMPLETED`, `0` failed, `0` incom
 
 ---
 
-## 8. Phase 1 vs Phase 2 Aggregate Comparison
+## 8. Phase 3 PostgreSQL Transaction-Optimization Results (Suite `20261224T180203Z-fa0558`)
+
+All `9,000` submitted jobs completed (`9,000` `COMPLETED`, `0` failed, `0` incomplete, `0` timeouts, `0` retries).
+
+### Phase 3 Per-Repetition Measurements
+
+| Workers | Rep | Submitted | Completed | Failed / Incomplete | Submission TPS (jobs/s) | Execution TPS (jobs/s) | p50 Latency (ms) | p99 Latency (ms) | Min / Mean / Max Latency (ms) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 1000 | 1000 | 0 / 0 | 270.80 | 77.19 | 6507.19 | 9549.98 | 187.14 / 6355.46 / 9593.54 |
+| 1 | 2 | 1000 | 1000 | 0 / 0 | 416.17 | 109.71 | 4215.27 | 6698.13 | 14.85 / 4114.90 / 6739.86 |
+| 1 | 3 | 1000 | 1000 | 0 / 0 | 602.71 | 122.62 | 3839.02 | 6462.31 | 9.62 / 3725.79 / 6515.17 |
+| 2 | 1 | 1000 | 1000 | 0 / 0 | 470.04 | 131.47 | 3500.48 | 5456.40 | 14.32 / 3354.08 / 5503.18 |
+| 2 | 2 | 1000 | 1000 | 0 / 0 | 535.91 | 156.34 | 2672.87 | 4504.84 | 10.53 / 2580.76 / 4547.05 |
+| 2 | 3 | 1000 | 1000 | 0 / 0 | 591.42 | 174.59 | 2501.58 | 4033.04 | 9.94 / 2412.20 / 4059.14 |
+| 4 | 1 | 1000 | 1000 | 0 / 0 | 284.25 | 134.27 | 3039.23 | 3939.85 | 19.88 / 2696.53 / 3953.59 |
+| 4 | 2 | 1000 | 1000 | 0 / 0 | 363.88 | 166.01 | 2107.28 | 3271.10 | 12.46 / 1944.95 / 3298.52 |
+| 4 | 3 | 1000 | 1000 | 0 / 0 | 380.18 | 177.36 | 1958.43 | 2958.74 | 11.32 / 1752.12 / 2981.77 |
+
+---
+
+## 9. Phase 1 vs Phase 2 vs Phase 3 Aggregate Comparison
 
 ### Per-Run Averages & Scaling Efficiency
 
@@ -127,37 +148,48 @@ All `9,000` submitted jobs completed (`9,000` `COMPLETED`, `0` failed, `0` incom
 |---:|---|---:|---:|---:|---:|---:|---:|---:|
 | 1 | Phase 1 | 495.64 | 96.26 | 1.00x | 100.0% | 5785.32 | 9182.31 | 0 / 0 |
 | 1 | Phase 2 | 415.82 | 97.36 | 1.00x | 100.0% | 5226.07 | 8119.17 | 0 / 0 |
+| 1 | Phase 3 | **429.89** | **103.17** | 1.00x | 100.0% | **4853.83** | **7570.14** | 0 / 0 |
 | **1** | **Delta (P2 vs P1)** | **-16.10%** | **+1.15%** | — | **0.0 pp** | **-9.67%** | **-11.58%** | **0 / 0** |
+| **1** | **Delta (P3 vs P2)** | **+3.38%** | **+5.97%** | — | **0.0 pp** | **-7.12%** | **-6.76%** | **0 / 0** |
+| **1** | **Delta (P3 vs P1)** | **-13.26%** | **+7.18%** | — | **0.0 pp** | **-16.10%** | **-17.56%** | **0 / 0** |
 | 2 | Phase 1 | 527.24 | 133.59 | 1.39x | 69.4% | 3548.52 | 5725.69 | 0 / 0 |
 | 2 | Phase 2 | 473.82 | 129.00 | 1.32x | 66.2% | 3545.12 | 5632.46 | 0 / 0 |
+| 2 | Phase 3 | **532.46** | **154.14** | **1.49x** | **74.7%** | **2891.64** | **4664.76** | 0 / 0 |
 | **2** | **Delta (P2 vs P1)** | **-10.13%** | **-3.43%** | — | **-3.1 pp** | **-0.10%** | **-1.63%** | **0 / 0** |
+| **2** | **Delta (P3 vs P2)** | **+12.37%** | **+19.48%** | — | **+8.4 pp** | **-18.43%** | **-17.18%** | **0 / 0** |
+| **2** | **Delta (P3 vs P1)** | **+0.99%** | **+15.38%** | — | **+5.3 pp** | **-18.51%** | **-18.53%** | **0 / 0** |
 | 4 | Phase 1 | 355.92 | 138.19 | 1.44x | 35.9% | 3072.80 | 4569.20 | 0 / 0 |
 | 4 | Phase 2 | 304.34 | 141.26 | 1.45x | 36.3% | 2762.19 | 3848.47 | 0 / 0 |
+| 4 | Phase 3 | **342.77** | **159.21** | **1.54x** | **38.6%** | **2368.31** | **3389.90** | 0 / 0 |
 | **4** | **Delta (P2 vs P1)** | **-14.49%** | **+2.23%** | — | **+0.4 pp** | **-10.11%** | **-15.77%** | **0 / 0** |
+| **4** | **Delta (P3 vs P2)** | **+12.63%** | **+12.71%** | — | **+2.3 pp** | **-14.26%** | **-11.92%** | **0 / 0** |
+| **4** | **Delta (P3 vs P1)** | **-3.69%** | **+15.22%** | — | **+2.7 pp** | **-22.93%** | **-25.81%** | **0 / 0** |
 
 ### Pooled Latency Across All 3,000 Individual Jobs per Worker Count
 
-| Workers | Phase 1 Pooled p50 (ms) | Phase 2 Pooled p50 (ms) | Pooled p50 Delta | Phase 1 Pooled p99 (ms) | Phase 2 Pooled p99 (ms) | Pooled p99 Delta |
+| Workers | Phase 1 Pooled p50 / p99 (ms) | Phase 2 Pooled p50 / p99 (ms) | P2 vs P1 Pooled p50 / p99 | Phase 3 Pooled p50 / p99 (ms) | P3 vs P2 Pooled p50 / p99 | P3 vs P1 Pooled p50 / p99 |
 |---:|---:|---:|---:|---:|---:|---:|
-| 1 | 5440.26 | 4989.49 | -8.29% | 12129.25 | 10264.98 | -15.37% |
-| 2 | 3539.85 | 3561.47 | +0.61% | 6319.70 | 6163.25 | -2.48% |
-| 4 | 3064.30 | 2677.31 | -12.63% | 5254.07 | 4318.11 | -17.81% |
+| 1 | 5440.26 / 12129.25 | 4989.49 / 10264.98 | -8.29% / -15.37% | **4665.34 / 9435.27** | -6.50% / -8.08% | -14.24% / -22.21% |
+| 2 | 3539.85 / 6319.70 | 3561.47 / 6163.25 | +0.61% / -2.48% | **2881.20 / 5376.92** | -19.10% / -12.76% | -18.61% / -14.92% |
+| 4 | 3064.30 / 5254.07 | 2677.31 / 4318.11 | -12.63% / -17.81% | **2280.13 / 3922.93** | -14.84% / -9.15% | -25.59% / -25.34% |
 
 ---
 
-## 9. Interpretation, Limitations & Anomalies
+## 10. Interpretation, Limitations & Anomalies
 
-- **Mixed throughput impact — including a `2`-worker regression (`-3.43%`)**:
+- **Phase 2 mixed throughput impact — including a `2`-worker regression (`-3.43%`)**:
   - Phase 2 does **not** universally improve burst throughput: `1`-worker (`+1.15%`) and `4`-worker (`+2.23%`) mean execution throughput moved modestly within run-to-run variance, whereas `2`-worker mean execution throughput **regressed by `-3.43%`** (`133.59` → `129.00 jobs/s`, scaling efficiency `69.4%` → `66.2%`, and pooled `p50` slightly higher by `+0.61%` at `3561.47ms` vs `3539.85ms`).
-  - **Why burst throughput stays flat/regresses slightly**: Under a `1,000`-job immediate burst (`simulateStepDelayMs=0`), workers already pull continuously inside `pollLoop()` until exhausted; reducing idle poll wake delay cannot accelerate saturated steady-state PostgreSQL writes (`FOR UPDATE SKIP LOCKED` claims, `workers.active_jobs`, `job_executions`, `job_logs`, fenced finalization). Furthermore, `POST /api/v1/jobs` emitting `afterCommit` Redis Pub/Sub wake-ups starts worker claiming earlier during the client submission burst, increasing API-vs-worker PostgreSQL lock overlap on the single primary host (`mean submission TPS` decreased by `10.1%–16.1%` across 1/2/4 workers).
+  - **Why Phase 2 burst throughput stayed flat/regressed slightly**: Under a `1,000`-job immediate burst (`simulateStepDelayMs=0`), workers already pull continuously inside `pollLoop()` until exhausted; reducing idle poll wake delay cannot accelerate saturated steady-state PostgreSQL writes (`FOR UPDATE SKIP LOCKED` claims, `workers.active_jobs`, `job_executions`, `job_logs`, fenced finalization). Furthermore, `POST /api/v1/jobs` emitting `afterCommit` Redis Pub/Sub wake-ups starts worker claiming earlier during the client submission burst, increasing API-vs-worker PostgreSQL lock overlap on the single primary host (`mean submission TPS` decreased by `10.1%–16.1%` across 1/2/4 workers).
+- **Phase 3 DB-transaction reduction gains (`+5.97%` to `+19.48%` over Phase 2)**:
+  - Addressing the PostgreSQL execution-path bottleneck directly recovered and exceeded Phase 1 throughput across every worker count: mean execution TPS improved vs Phase 2 by **`+5.97%`** (`1`w), **`+19.48%`** (`2`w, reaching `74.7%` scaling efficiency), and **`+12.71%`** (`4`w, peaking at `177.36 jobs/s` in `w4-r3`), while lowering pooled `p99` latency by **`-14.92%` to `-25.34%`** vs Phase 1.
 - **Minimum dispatch and tail latency improvements**:
-  - Removing the up-to-`250ms` idle polling wait improved warm minimum submit-to-start latency from `78.15 / 142.28 / 23.83 ms` (Phase 1) down to `11.02 / 10.12 / 9.53 ms` (Phase 2 warm runs), and lowered `4`-worker pooled `p50` by `-12.63%` and pooled `p99` by `-17.81%` (with `w4-r3` reaching `168.96 jobs/s`).
+  - Removing the up-to-`250ms` idle polling wait improved warm minimum submit-to-start latency from `78.15 / 142.28 / 23.83 ms` (Phase 1) down to `11.02 / 10.12 / 9.53 ms` (Phase 2 warm runs) and `9.62 / 9.94 / 11.32 ms` (Phase 3 warm runs).
   - **Warmup variance & single-host limits**: Repetition 1 on freshly scaled containers (`w1-r1`, `w2-r1`, `w4-r1`) consistently ran slower than Repetitions 2–3 due to JIT warmup and HikariCP initialization, and all containers plus the benchmark driver shared one laptop host (`8C/16T`, `7.5 GiB` RAM).
-- **Diminishing returns from 2 to 4 workers remain**: `+9.50%` execution throughput gain from 2→4 workers in Phase 2 (`129.00` → `141.26 jobs/s`, `36.3%` scaling efficiency) confirms the primary bottleneck on zero-delay jobs is PostgreSQL write/row-lock throughput on the shared primary rather than idle wake latency.
+- **Diminishing returns from 2 to 4 workers remain**: `+3.30%` mean execution throughput gain from 2→4 workers in Phase 3 (`154.14` → `159.21 jobs/s`, `38.6%` scaling efficiency) confirms the primary remaining bottleneck on zero-delay jobs is PostgreSQL write/row-lock throughput on the single primary host.
 
 ---
 
-## 10. Execution Instructions
+## 11. Execution Instructions
 
 ### A. Connection Budget & Rate-Limit Override for Benchmarking
 

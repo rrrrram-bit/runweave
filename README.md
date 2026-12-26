@@ -13,16 +13,16 @@
 ```mermaid
 flowchart TB
     Client["React 18 + TypeScript SPA"] -->|"HTTP / SPA + /api proxy"| Web["Nginx (non-root) :3000 -> :8080"]
-    Web -->|"/api/* & /actuator/health"| API["Spring Boot: api"]
+    Web -->|"/api/* & =/actuator/health"| API["Spring Boot: api"]
 
     Scheduler["Spring Boot: scheduler<br/>Outbox, Cron, Delayed Promoter,<br/>Lease Reaper, Health Reconciler, Retention"]
     Worker["Spring Boot: worker (xN)<br/>Pub/Sub Wake-up + Fallback Poll,<br/>PG Claim, Virtual Threads, Lease Renewal"]
 
     API -->|"ACID Jobs, Schedules, Outbox"| PG[("PostgreSQL 16<br/>Authoritative System of Record")]
     API -->|"Artifact Downloads"| Vol[("artifacts_data Volume")]
-    API -.->|"afterCommit Pub/Sub Wake-up"| Redis[("Redis 7 (Auth)<br/>Wake-up Channel, Leases, Heartbeats, Rate Limits")]
+    API -.->|"Rate Limits & afterCommit Wake-up"| Redis[("Redis 7 (Auth)<br/>Wake-up Channel, Leases, Heartbeats, Rate Limits")]
     Scheduler -->|"SKIP LOCKED, Leases, Retries"| PG
-    Scheduler -.->|"Backup Wake-up & Lease Scan Hints"| Redis
+    Scheduler -.->|"Wake-ups (afterCommit / Outbox) & Lease Scan Hints"| Redis
     Worker -->|"FOR UPDATE SKIP LOCKED & Fenced Results"| PG
     Redis -.->|"Pub/Sub Wake-up (Auto-Recovering)"| Worker
     Worker -->|"Heartbeats & Lease Mirrors"| Redis
@@ -67,14 +67,20 @@ Executed in an isolated 4-worker Docker Compose stack under concurrent `WORKER_S
 
 ## Quick Start & Verification
 
+**Prerequisites**:
+- **Docker-only runtime**: Docker Engine and Docker Compose v2 (multi-stage builds compile the Java `21` backend and React frontend inside containers; no host JDK, Maven, Node.js, PostgreSQL, or Redis required).
+- **Local development & test suites**: Java `21`, Apache Maven `3.9+`, and Docker (Testcontainers) for backend tests; Node.js `26.x` (`>=26.0.0 <27.0.0`) + `npm` for frontend checks; Python `3` for `scripts/`.
+
 ```bash
 cp .env.example .env
 # Populate distinct random secrets in .env (RUNWEAVE_JWT_SECRET, POSTGRES_PASSWORD, REDIS_PASSWORD)
 docker compose up --build -d
+curl -fsS http://127.0.0.1:3000/healthz
 curl -fsS http://127.0.0.1:3000/actuator/health
 ```
 
-- Layer [docker-compose.dev.yml](docker-compose.dev.yml) for host ports (`5432`, `6379`, `8080`) or [docker-compose.oci.yml](docker-compose.oci.yml) for small-VM memory caps.
+- Default `docker-compose.yml` publishes only `web` (`127.0.0.1:3000:8080`), where Nginx serves `/healthz` (`ok`) and proxies exact `=/actuator/health` to `api` (`404` on other `/actuator/*` paths); `postgres`, `redis`, `api`, `scheduler`, and `worker` stay internal.
+- Layer [docker-compose.dev.yml](docker-compose.dev.yml) to publish loopback ports for `postgres` (`127.0.0.1:5432`), `redis` (`127.0.0.1:6379`), and `api` (`127.0.0.1:8080`, exposing `/actuator/health`, `/actuator/info`, and `ADMIN`-authenticated `/actuator/metrics` and `/actuator/prometheus`), or layer [docker-compose.oci.yml](docker-compose.oci.yml) for small-VM memory caps.
 - Promote an `ADMIN` user in PostgreSQL: `UPDATE users SET role = 'ADMIN' WHERE email = 'admin@example.com';`
 
 | Suite | Command | Scope |
@@ -92,15 +98,7 @@ curl -fsS http://127.0.0.1:3000/actuator/health
 - **Single-Host Artifact Volume**: Compose shares a local `artifacts_data` volume between `api` and `worker` rather than S3/object storage.
 - **External TLS Termination & Outbox Polling**: Nginx exposes HTTP on `:8080` (`127.0.0.1:3000` on host) expecting an upstream TLS reverse proxy; `OutboxDispatcher` polls PostgreSQL (`250ms` default) instead of `LISTEN/NOTIFY`.
 
----
-
-## Screenshot Checklist
-
-- [ ] **Landing & Browser Playground (`/playground`)** — client-side simulation, priority lanes, and retry flow
-- [ ] **Jobs Table & Real-Time Execution Logs** — status filtering, attempt timeline, and redacted log stream
-- [ ] **Report Generation & Artifacts** — `REPORT_GENERATION` modal (`JSON` / `CSV` / `PDF`) and authenticated artifact downloads
-- [ ] **Recurring Schedules** — cron builder, timezone selector, and misfire policy (`FIRE_ONCE` / `SKIP` / `CATCH_UP`)
-- [ ] **Admin Consoles** — live worker heartbeats/concurrency, Dead Letter Queue replay, and outbox event monitor
+- **Redis Outage Auth Failure Mode**: While PostgreSQL polling (`250ms`) keeps queued/scheduled job execution available and job/schedule creation rate limits fail open during a Redis outage, `AuthController` rate limits (`register`, `login`, `refresh`) fail closed with `503 Service Unavailable`.
 
 ---
 
